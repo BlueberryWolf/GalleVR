@@ -72,11 +72,14 @@ class Player {
 
   final String? headOrientation;
 
+  final String? headDiameter;
+
   Player({
     required this.id,
     required this.name,
     this.headPosition,
     this.headOrientation,
+    this.headDiameter,
   });
 
   factory Player.fromJson(Map<String, dynamic> json) {
@@ -85,6 +88,7 @@ class Player {
       name: json['name'] as String? ?? 'Unknown Player',
       headPosition: json['headPosition'] as String?,
       headOrientation: json['headOrientation'] as String?,
+      headDiameter: json['headDiameter'] as String?,
     );
   }
 
@@ -94,6 +98,7 @@ class Player {
       'name': name,
       if (headPosition != null) 'headPosition': headPosition,
       if (headOrientation != null) 'headOrientation': headOrientation,
+      if (headDiameter != null) 'headDiameter': headDiameter,
     };
   }
 }

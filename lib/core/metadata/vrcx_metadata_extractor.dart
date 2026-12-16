@@ -143,6 +143,7 @@ PhotoMetadata? _convertToGalleVrMetadata(
             var headPosition = p['headPosition'] as String?;
             final headOrientation = p['headOrientation'] as String?;
             final headScale = p['headScale'] as String?;
+            final headDiameter = p['headDiameter'] as String?;
             final isInView = p['isInView'] as String?;
 
             if (id != null && id.isNotEmpty) {
@@ -168,6 +169,10 @@ PhotoMetadata? _convertToGalleVrMetadata(
                   name: displayName ?? id,
                   headPosition: headPosition,
                   headOrientation: headOrientation,
+                  headDiameter:
+                      (headDiameter != null && headDiameter.isNotEmpty)
+                          ? headDiameter
+                          : null,
                 ),
               );
             }

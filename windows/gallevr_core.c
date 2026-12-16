@@ -167,23 +167,26 @@ char* extract_players_json(const char* xml) {
         char* raw_head_pos = extract_xml_attribute(item_content, "UI-HeadPosition");
         char* raw_head_ori = extract_xml_attribute(item_content, "UI-HeadOrientation");
         char* raw_head_scale = extract_xml_attribute(item_content, "UI-HeadScale");
+        char* raw_head_diameter = extract_xml_attribute(item_content, "UI-HeadDiameter");
         char* raw_is_in_view = extract_xml_attribute(item_content, "UI-IsInView");
         char* id = decode_xml_entities(raw_id);
         char* name = decode_xml_entities(raw_name);
         char* head_pos = decode_xml_entities(raw_head_pos);
         char* head_ori = decode_xml_entities(raw_head_ori);
         char* head_scale = decode_xml_entities(raw_head_scale);
+        char* head_diameter = decode_xml_entities(raw_head_diameter);
         char* is_in_view = decode_xml_entities(raw_is_in_view);
         if (id && name) {
             size_t entry_len = 256 + strlen(id) + strlen(name) +
                 (head_pos ? strlen(head_pos) : 0) +
                 (head_ori ? strlen(head_ori) : 0) +
                 (head_scale ? strlen(head_scale) : 3) +
+                (head_diameter ? strlen(head_diameter) : 0) +
                 (is_in_view ? strlen(is_in_view) : 4);
             char* entry = malloc(entry_len);
             if (entry) {
-                snprintf(entry, entry_len, "%s{\"id\":\"%s\",\"displayName\":\"%s\",\"headPosition\":\"%s\",\"headOrientation\":\"%s\",\"headScale\":\"%s\",\"isInView\":\"%s\"}",
-                        first ? "" : ",", id, name, head_pos ? head_pos : "", head_ori ? head_ori : "", head_scale ? head_scale : "1.0", is_in_view ? is_in_view : "true");
+                snprintf(entry, entry_len, "%s{\"id\":\"%s\",\"displayName\":\"%s\",\"headPosition\":\"%s\",\"headOrientation\":\"%s\",\"headScale\":\"%s\",\"headDiameter\":\"%s\",\"isInView\":\"%s\"}",
+                        first ? "" : ",", id, name, head_pos ? head_pos : "", head_ori ? head_ori : "", head_scale ? head_scale : "1.0", head_diameter ? head_diameter : "", is_in_view ? is_in_view : "true");
                 first = 0;
                 size_t needed = strlen(out) + strlen(entry) + 10;
                 if (needed >= out_cap) {
@@ -196,12 +199,14 @@ char* extract_players_json(const char* xml) {
                         if (raw_head_pos) free(raw_head_pos);
                         if (raw_head_ori) free(raw_head_ori);
                         if (raw_head_scale) free(raw_head_scale);
+                        if (raw_head_diameter) free(raw_head_diameter);
                         if (raw_is_in_view) free(raw_is_in_view);
                         if (id) free(id);
                         if (name) free(name);
                         if (head_pos) free(head_pos);
                         if (head_ori) free(head_ori);
                         if (head_scale) free(head_scale);
+                        if (head_diameter) free(head_diameter);
                         if (is_in_view) free(is_in_view);
                         free(item_content);
                         break;
@@ -217,12 +222,14 @@ char* extract_players_json(const char* xml) {
         if (raw_head_pos) free(raw_head_pos);
         if (raw_head_ori) free(raw_head_ori);
         if (raw_head_scale) free(raw_head_scale);
+        if (raw_head_diameter) free(raw_head_diameter);
         if (raw_is_in_view) free(raw_is_in_view);
         if (id) free(id);
         if (name) free(name);
         if (head_pos) free(head_pos);
         if (head_ori) free(head_ori);
         if (head_scale) free(head_scale);
+        if (head_diameter) free(head_diameter);
         if (is_in_view) free(is_in_view);
         free(item_content);
         ptr = item_end + 1;
