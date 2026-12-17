@@ -118,7 +118,10 @@ extension PhotoLogRecovery on PhotoMetadataRepository {
               'Processing ${newPaths.length} local photos for VRChat/VRCX metadata extraction in background',
               name: 'PhotoMetadataRepository',
             );
-            await _batchProcessMetadataBackground(newPaths);
+            final extracted = await _batchProcessMetadataBackground(newPaths);
+            if (extracted.values.any((m) => m != null && m.world != null)) {
+              PhotoEventService().notifyPhotoAdded('__META_EXTRACTED__');
+            }
           }
         }
       }

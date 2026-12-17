@@ -113,29 +113,42 @@ class PhotoMetadataRepository {
       final cleanV5Done =
           _prefs?.getBool('gallevr_metadata_clean_v5_done') ?? false;
       if (!cleanV5Done) {
-        AppDatabase().database
-            .then((db) async {
-              await db.transaction((txn) async {
-                await txn.execute(
-                  'DELETE FROM photo_players WHERE photo_id IN (SELECT id FROM photo_metadata WHERE gallery_url IS NULL)',
-                );
-                await txn.execute(
-                  'DELETE FROM photo_metadata WHERE gallery_url IS NULL',
-                );
-              });
-              await _prefs?.setBool('gallevr_metadata_clean_v5_done', true);
-              developer.log(
-                'Cleared local metadata records for clean v5 migration to repopulate database with Resonite columns',
-                name: 'PhotoMetadataRepository',
-              );
-            })
-            .catchError((e) {
-              developer.log(
-                'Error running metadata clean v5 migration: $e',
-                name: 'PhotoMetadataRepository',
-                error: e,
-              );
-            });
+        try {
+          final db = await AppDatabase().database;
+          await db.transaction((txn) async {
+            await txn.execute(
+              'DELETE FROM photo_players WHERE photo_id IN (SELECT id FROM photo_metadata WHERE gallery_url IS NULL)',
+            );
+            await txn.execute(
+              'DELETE FROM photo_metadata WHERE gallery_url IS NULL',
+            );
+          });
+          await _prefs?.setBool('gallevr_metadata_clean_v5_done', true);
+        } catch (e) {
+          developer.log(
+            'Error running metadata clean v5 migration: $e',
+            name: 'PhotoMetadataRepository',
+            error: e,
+          );
+        }
+      }
+
+      final extFixHealDone =
+          _prefs?.getBool('gallevr_ext_fix_heal_v1_done') ?? false;
+      if (!extFixHealDone) {
+        try {
+          final db = await AppDatabase().database;
+          await db.execute(
+            'DELETE FROM photo_metadata WHERE gallery_url IS NULL AND world_id IS NULL AND world_name IS NULL AND is_non_vrcx = 1',
+          );
+          await _prefs?.setBool('gallevr_ext_fix_heal_v1_done', true);
+        } catch (e) {
+          developer.log(
+            'Error running ext fix heal migration: $e',
+            name: 'PhotoMetadataRepository',
+            error: e,
+          );
+        }
       }
 
       syncWithBackend();
@@ -1010,9 +1023,13 @@ class PhotoMetadataRepository {
         _processingQueue[filePath] = batchFuture.then((map) => map[filePath]);
       }
 
-      await batchFuture;
+      final extracted = await batchFuture;
       for (final filePath in toProcess) {
         _processingQueue.remove(filePath);
+        final meta = extracted[filePath];
+        if (meta != null) {
+          result[filePath] = meta;
+        }
       }
     }
 

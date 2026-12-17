@@ -68,8 +68,8 @@ class PhotosController extends ValueNotifier<PhotosState> {
   StreamSubscription<AuthData?>? _authSub;
   Timer? _photoAddedDebounce;
 
-  int _currentPage = 0;
   static const int _pageSize = 24;
+  List<FileSystemEntity> _unscanned = [];
   ConfigModel? _config;
   int _currentLoadId = 0;
   bool _initialized = false;
@@ -189,40 +189,22 @@ class PhotosController extends ValueNotifier<PhotosState> {
 
       if (loadId != _currentLoadId) return;
 
-      _currentPage = 0;
-      final initialBatch = sortedPhotos.take(_pageSize).toList();
+      _unscanned = List<FileSystemEntity>.from(sortedPhotos);
+      final displayed = <FileSystemEntity>[];
+      final newMetadataMap = <String, PhotoMetadata?>{};
 
-      final paths = initialBatch.map((e) => e.path).toList();
-      final metadata = await _metadataRepository.getMetadataForFiles(paths);
-
-      final List<String> badPaths = [];
-      metadata.forEach((filePath, meta) {
-        if (meta == null ||
-            (meta.isNonVrcx && meta.galleryUrl == null) ||
-            (meta.application == 'Resonite' &&
-                (meta.cameraManufacturer == null ||
-                    meta.cameraManufacturer!.isEmpty) &&
-                meta.galleryUrl == null)) {
-          badPaths.add(filePath);
-        }
-      });
-
-      final newMetadataMap = Map<String, PhotoMetadata?>.from(metadata);
-
-      final List<FileSystemEntity> filteredAll = List.from(sortedPhotos);
-      final List<FileSystemEntity> filteredDisplayed = List.from(initialBatch);
-
-      if (badPaths.isNotEmpty) {
-        final Set<String> badSet = badPaths.toSet();
-        filteredAll.removeWhere((e) => badSet.contains(e.path));
-        filteredDisplayed.removeWhere((e) => badSet.contains(e.path));
-      }
+      await _fillBatch(
+        loadId: loadId,
+        targetCount: _pageSize,
+        displayed: displayed,
+        metadataMap: newMetadataMap,
+      );
 
       if (loadId != _currentLoadId) return;
 
       value = value.copyWith(
-        allPhotos: filteredAll,
-        displayedPhotos: filteredDisplayed,
+        allPhotos: [...displayed, ..._unscanned],
+        displayedPhotos: displayed,
         metadataMap: newMetadataMap,
         isLoading: false,
         isLoadingMore: false,
@@ -230,6 +212,45 @@ class PhotosController extends ValueNotifier<PhotosState> {
     } catch (e) {
       if (loadId == _currentLoadId) {
         value = value.copyWith(isLoading: false, error: e.toString());
+      }
+    }
+  }
+
+  static bool _isHiddenPhoto(PhotoMetadata? meta) {
+    if (meta == null) return true;
+    if (meta.isNonVrcx && meta.galleryUrl == null) return true;
+    if (meta.application == 'Resonite' &&
+        (meta.cameraManufacturer == null ||
+            meta.cameraManufacturer!.isEmpty) &&
+        meta.galleryUrl == null) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _fillBatch({
+    required int loadId,
+    required int targetCount,
+    required List<FileSystemEntity> displayed,
+    required Map<String, PhotoMetadata?> metadataMap,
+  }) async {
+    while (displayed.length < targetCount && _unscanned.isNotEmpty) {
+      if (loadId != _currentLoadId) return;
+      final takeCount =
+          _unscanned.length < _pageSize ? _unscanned.length : _pageSize;
+      final chunk = _unscanned.sublist(0, takeCount);
+      _unscanned = _unscanned.sublist(takeCount);
+
+      final metadata = await _metadataRepository.getMetadataForFiles(
+        chunk.map((e) => e.path).toList(),
+      );
+      if (loadId != _currentLoadId) return;
+
+      metadataMap.addAll(metadata);
+      for (final entity in chunk) {
+        if (!_isHiddenPhoto(metadata[entity.path])) {
+          displayed.add(entity);
+        }
       }
     }
   }
@@ -251,62 +272,31 @@ class PhotosController extends ValueNotifier<PhotosState> {
   }
 
   Future<void> loadMore() async {
-    if (value.isLoadingMore ||
-        (_currentPage + 1) * _pageSize >= value.allPhotos.length) {
+    if (value.isLoadingMore || _unscanned.isEmpty) {
       return;
     }
 
+    final loadId = _currentLoadId;
     value = value.copyWith(isLoadingMore: true);
-    _currentPage++;
 
-    final start = _currentPage * _pageSize;
-    final end =
-        (start + _pageSize < value.allPhotos.length)
-            ? start + _pageSize
-            : value.allPhotos.length;
+    final displayed = List<FileSystemEntity>.from(value.displayedPhotos);
+    final metadataMap = Map<String, PhotoMetadata?>.from(value.metadataMap);
 
-    final nextBatch = value.allPhotos.sublist(start, end);
+    await _fillBatch(
+      loadId: loadId,
+      targetCount: displayed.length + _pageSize,
+      displayed: displayed,
+      metadataMap: metadataMap,
+    );
 
-    final newDisplayed = List<FileSystemEntity>.from(value.displayedPhotos)
-      ..addAll(nextBatch);
+    if (loadId != _currentLoadId) return;
 
-    value = value.copyWith(displayedPhotos: newDisplayed, isLoadingMore: false);
-
-    _loadMetadataForBatch(nextBatch);
-  }
-
-  Future<void> _loadMetadataForBatch(List<FileSystemEntity> batch) async {
-    final paths = batch.map((e) => e.path).toList();
-    final metadata = await _metadataRepository.getMetadataForFiles(paths);
-
-    final List<String> badPaths = [];
-    metadata.forEach((filePath, meta) {
-      if (meta == null ||
-          (meta.world == null &&
-              meta.players.isEmpty &&
-              meta.galleryUrl == null)) {
-        badPaths.add(filePath);
-      }
-    });
-
-    final newMetadataMap = Map<String, PhotoMetadata?>.from(value.metadataMap);
-    newMetadataMap.addAll(metadata);
-
-    if (badPaths.isNotEmpty) {
-      final Set<String> badSet = badPaths.toSet();
-      final newAllPhotos =
-          value.allPhotos.where((e) => !badSet.contains(e.path)).toList();
-      final newDisplayedPhotos =
-          value.displayedPhotos.where((e) => !badSet.contains(e.path)).toList();
-
-      value = value.copyWith(
-        allPhotos: newAllPhotos,
-        displayedPhotos: newDisplayedPhotos,
-        metadataMap: newMetadataMap,
-      );
-    } else {
-      value = value.copyWith(metadataMap: newMetadataMap);
-    }
+    value = value.copyWith(
+      allPhotos: [...displayed, ..._unscanned],
+      displayedPhotos: displayed,
+      metadataMap: metadataMap,
+      isLoadingMore: false,
+    );
   }
 
   Future<void> _refreshMetadata(String filePath) async {

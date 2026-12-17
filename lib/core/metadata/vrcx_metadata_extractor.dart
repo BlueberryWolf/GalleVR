@@ -10,14 +10,14 @@ PhotoMetadata? extractVrcxMetadataSync(Map<String, dynamic> params) {
   try {
     final imagePath = params['imagePath'] as String;
     final authParams = params['authParams'] as Map<String, dynamic>?;
-    final ext = imagePath.toLowerCase();
-    if (!ext.endsWith('.png') &&
-        !ext.endsWith('.jpg') &&
-        !ext.endsWith('.jpeg') &&
-        !ext.endsWith('.webp')) {
+    final ext = path.extension(imagePath).toLowerCase();
+    if (ext != '.png' &&
+        ext != '.jpg' &&
+        ext != '.jpeg' &&
+        ext != '.webp') {
       return null;
     }
-    final isPng = ext.endsWith('.png');
+    final isPng = ext == '.png';
     String? jsonStr;
     if (isPng) {
       jsonStr = GalleVrNative().extractVrcMetadata(imagePath, ext);
