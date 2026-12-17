@@ -32,6 +32,7 @@
 typedef void (*gallevr_tray_callback_t)(int32_t event_code);
 
 static HANDLE g_daemon_mutex = NULL;
+static HANDLE g_installer_mutex = NULL;
 static HANDLE g_tray_thread = NULL;
 static HWND g_tray_hwnd = NULL;
 static NOTIFYICONDATAW g_nid;
@@ -163,6 +164,23 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       return 0;
     }
 
+    case WM_QUERYENDSESSION:
+      return TRUE;
+
+    case WM_ENDSESSION:
+      if (wparam && g_tray_callback) {
+        g_tray_callback(TRAY_EVENT_EXIT);
+      }
+      return 0;
+
+    case WM_CLOSE:
+      if (g_tray_callback) {
+        g_tray_callback(TRAY_EVENT_EXIT);
+        return 0;
+      }
+      DestroyWindow(hwnd);
+      return 0;
+
     case WM_DESTROY:
       PostQuitMessage(0);
       return 0;
@@ -258,10 +276,17 @@ EXPORT int32_t gallevr_acquire_daemon_mutex(void) {
     return 0;
   }
   g_daemon_mutex = h;
+  if (g_installer_mutex == NULL) {
+    g_installer_mutex = CreateMutexW(NULL, FALSE, L"2fc54373-926e-545c-883a-dabcd36b229f");
+  }
   return 1;
 }
 
 EXPORT void gallevr_release_daemon_mutex(void) {
+  if (g_installer_mutex != NULL) {
+    CloseHandle(g_installer_mutex);
+    g_installer_mutex = NULL;
+  }
   if (g_daemon_mutex != NULL) {
     ReleaseMutex(g_daemon_mutex);
     CloseHandle(g_daemon_mutex);

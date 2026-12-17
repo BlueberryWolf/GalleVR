@@ -61,7 +61,7 @@ Future<void> _patchScript(File file) async {
   if (content.contains('AppId=2fc54373-926e-545c-883a-dabcd36b229f')) {
     content = content.replaceFirst(
       'AppId=2fc54373-926e-545c-883a-dabcd36b229f',
-      'AppId=2fc54373-926e-545c-883a-dabcd36b229f\nAppMutex=2fc54373-926e-545c-883a-dabcd36b229f\nCloseApplications=yes',
+      'AppId=2fc54373-926e-545c-883a-dabcd36b229f\nCloseApplications=force\nCloseApplicationsFilter=*.exe,*.dll\nRestartApplications=no',
     );
   }
 

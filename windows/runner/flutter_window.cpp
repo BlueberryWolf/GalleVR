@@ -519,6 +519,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+
+  if (message == WM_ENDSESSION) {
+    if (wparam) {
+      SavePlacement();
+      if (channel_ != nullptr) {
+        NotifyDart("onWindowForceQuit");
+      } else {
+        ::DestroyWindow(hwnd);
+      }
+    }
+    return 0;
+  }
+
   if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE) {
     if ((::GetKeyState(VK_MENU) & 0x8000) != 0 &&
         (::GetKeyState(VK_F4) & 0x8000) != 0) {
