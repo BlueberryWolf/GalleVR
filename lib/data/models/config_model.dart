@@ -1,4 +1,8 @@
+import 'dart:io';
+
 class ConfigModel {
+  static String get defaultUploadFormat =>
+      (Platform.isWindows || Platform.isLinux) ? 'avif' : 'webp';
   final bool soundEnabled;
 
   final double soundVolume;
@@ -34,9 +38,9 @@ class ConfigModel {
     this.startWithWindows = false,
     this.autoCopyGalleryUrl = false,
     this.autoUpdateEnabled = false,
-    this.uploadFormat = 'webp',
+    String? uploadFormat,
     this.uploadQuality = 'balanced',
-  });
+  }) : uploadFormat = uploadFormat ?? defaultUploadFormat;
 
   factory ConfigModel.fromJson(Map<String, dynamic> json) {
     final rawFormat = json['uploadFormat'] as String?;
@@ -52,7 +56,10 @@ class ConfigModel {
       startWithWindows: json['startWithWindows'] ?? false,
       autoCopyGalleryUrl: json['autoCopyGalleryUrl'] ?? false,
       autoUpdateEnabled: json['autoUpdateEnabled'] ?? false,
-      uploadFormat: rawFormat == 'avif' ? 'avif' : 'webp',
+      uploadFormat:
+          (rawFormat == 'avif' || rawFormat == 'webp')
+              ? rawFormat!
+              : defaultUploadFormat,
       uploadQuality:
           (rawQuality == 'fast' ||
                   rawQuality == 'balanced' ||

@@ -690,8 +690,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 tooltip: 'AVIF gives better quality under tight size limits',
                 value: _config!.uploadFormat,
                 options: const [
-                  ('webp', 'WebP'),
                   ('avif', 'AVIF'),
+                  ('webp', 'WebP'),
                 ],
                 onChanged:
                     (v) => _saveConfig(_config!.copyWith(uploadFormat: v)),
