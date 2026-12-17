@@ -10,6 +10,7 @@ import '../../data/services/vrchat_service.dart';
 import '../../data/services/app_service_manager.dart';
 import '../widgets/blurrable_qr_code.dart';
 import '../widgets/app_card.dart';
+import '../widgets/app_dialog.dart';
 import '../widgets/avatar_circle.dart';
 import '../widgets/tinted_button.dart';
 import 'verification_screen.dart';
@@ -49,151 +50,89 @@ class _AccountScreenState extends State<AccountScreen> {
     super.dispose();
   }
 
+  void _applyAuthState(AuthData? primary, AuthData? secondary) {
+    final isAndroid = Platform.isAndroid;
+    final hasPrimary = primary != null && (!isAndroid || !primary.isResonite);
+    final hasSecondary =
+        secondary != null && (!isAndroid || !secondary.isResonite);
+    final activeAuth =
+        hasPrimary ? primary : (hasSecondary ? secondary : null);
+
+    _authData = primary;
+    _authDataSec = secondary;
+    _isVerified = hasPrimary || hasSecondary;
+    _galleryUrl =
+        activeAuth != null
+            ? 'https://gallevr.app/?auth=${activeAuth.accessKey}'
+            : '';
+  }
+
+  Future<AuthData?> _verifyAndRefresh(AuthData auth) async {
+    try {
+      final isVerified = await _vrchatService.checkVerificationStatus(auth);
+      if (!isVerified) return null;
+      return await _vrchatService.fetchMe(auth) ?? auth;
+    } catch (_) {
+      return auth;
+    }
+  }
+
   Future<void> _loadConfig() async {
     if (!mounted) return;
-
-    setState(() {
-      _isLoading = true;
-    });
 
     try {
       await _checkLoginStatus();
     } catch (e) {
       developer.log('Error loading config: $e', name: 'AccountScreen');
-    } finally {
       if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
+        setState(() => _isLoading = false);
       }
     }
   }
 
   Future<void> _checkLoginStatus() async {
-    final authData = await _vrchatService.loadAuthData();
-    final authDataSec = await _vrchatService.loadAuthDataSecondary();
+    final results = await Future.wait([
+      _vrchatService.loadAuthData(),
+      _vrchatService.loadAuthDataSecondary(),
+    ]);
+    final authData = results[0];
+    final authDataSec = results[1];
 
-    AuthData? verifiedPrimary;
-    AuthData? verifiedSecondary;
+    if (!mounted) return;
+    setState(() {
+      _applyAuthState(authData, authDataSec);
+      _isLoading = false;
+    });
 
-    if (authData != null) {
-      try {
-        final isVerified = await _vrchatService.checkVerificationStatus(
-          authData,
-        );
-        if (isVerified) {
-          verifiedPrimary = await _vrchatService.fetchMe(authData) ?? authData;
-        }
-      } catch (e) {
-        verifiedPrimary = authData;
-      }
-    }
+    if (authData == null && authDataSec == null) return;
 
-    if (authDataSec != null) {
-      try {
-        final isVerified = await _vrchatService.checkVerificationStatus(
-          authDataSec,
-        );
-        if (isVerified) {
-          verifiedSecondary =
-              await _vrchatService.fetchMe(authDataSec) ?? authDataSec;
-        }
-      } catch (e) {
-        verifiedSecondary = authDataSec;
-      }
-    }
+    final verified = await Future.wait([
+      authData != null ? _verifyAndRefresh(authData) : Future.value(null),
+      authDataSec != null ? _verifyAndRefresh(authDataSec) : Future.value(null),
+    ]);
 
-    if (mounted) {
-      setState(() {
-        _authData = verifiedPrimary;
-        _authDataSec = verifiedSecondary;
-
-        final isAndroid = Platform.isAndroid;
-        final hasPrimary =
-            _authData != null &&
-            (!isAndroid || !_authData!.userId.startsWith('U-'));
-        final hasSecondary =
-            _authDataSec != null &&
-            (!isAndroid || !_authDataSec!.userId.startsWith('U-'));
-        _isVerified = hasPrimary || hasSecondary;
-
-        final activeAuth =
-            hasPrimary ? _authData : (hasSecondary ? _authDataSec : null);
-        if (activeAuth != null) {
-          _galleryUrl = 'https://gallevr.app/?auth=${activeAuth.accessKey}';
-        } else {
-          _galleryUrl = '';
-        }
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _applyAuthState(verified[0], verified[1]);
+    });
   }
 
   Future<void> _showLogoutConfirmationFor(
     bool isSecondary,
     String accountName,
   ) async {
-    final shouldLogout = await showDialog<bool>(
+    final shouldLogout = await showAppConfirmDialog(
       context: context,
-      builder:
-          (context) => Dialog(
-            backgroundColor: Colors.transparent,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 420),
-              padding: const EdgeInsets.all(24),
-              decoration: AppTheme.modalDecoration,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.logout_rounded,
-                    size: 32,
-                    color: AppTheme.errorTextColor,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Sign out of $accountName?',
-                    style: const TextStyle(
-                      color: AppTheme.textColor,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Are you sure you want to log out of this account? You will need to verify it again to access its features.',
-                    style: TextStyle(
-                      color: AppTheme.secondaryTextColor,
-                      fontSize: 13,
-                      height: 1.5,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TintedButton.neutral(
-                        onPressed: () => Navigator.of(context).pop(false),
-                        label: 'Cancel',
-                        dense: true,
-                      ),
-                      const SizedBox(width: 10),
-                      TintedButton(
-                        onPressed: () => Navigator.of(context).pop(true),
-                        label: 'Log out',
-                        color: AppTheme.errorColor,
-                        dense: true,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
+      title: 'Sign out of $accountName?',
+      message:
+          'You will need to verify this account again to access its features.',
+      icon: Icons.logout_rounded,
+      iconColor: AppTheme.errorTextColor,
+      confirmLabel: 'Log out',
+      confirmColor: AppTheme.errorColor,
     );
 
-    if (shouldLogout == true) {
+    if (shouldLogout) {
       await _logoutAccount(isSecondary);
     }
   }
@@ -292,7 +231,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Widget _buildProfileCard(AuthData auth, bool isSecondary, bool isWide) {
     final displayName = auth.displayName ?? 'User';
-    final isResonite = auth.userId.startsWith('U-');
+    final isResonite = auth.isResonite;
     final platformColor =
         isResonite ? AppTheme.resoniteColor : AppTheme.brandPurple;
     final platformText = isResonite ? 'Resonite' : 'VRChat';
@@ -422,26 +361,23 @@ class _AccountScreenState extends State<AccountScreen> {
         final isAndroid = Platform.isAndroid;
 
         if (_authData != null) {
-          final isRes = _authData!.userId.startsWith('U-');
-          if (!isAndroid || !isRes) {
+          if (!isAndroid || !_authData!.isResonite) {
             list.add(_buildProfileCard(_authData!, false, isWide));
           }
         }
 
         if (_authDataSec != null) {
-          final isRes = _authDataSec!.userId.startsWith('U-');
-          if (!isAndroid || !isRes) {
+          if (!isAndroid || !_authDataSec!.isResonite) {
             if (list.isNotEmpty) list.add(const SizedBox(height: 16));
             list.add(_buildProfileCard(_authDataSec!, true, isWide));
           }
         }
 
         final hasVRC =
-            (_authData != null && !_authData!.userId.startsWith('U-')) ||
-            (_authDataSec != null && !_authDataSec!.userId.startsWith('U-'));
+            (_authData?.isVRChat ?? false) || (_authDataSec?.isVRChat ?? false);
         final hasResonite =
-            (_authData != null && _authData!.userId.startsWith('U-')) ||
-            (_authDataSec != null && _authDataSec!.userId.startsWith('U-'));
+            (_authData?.isResonite ?? false) ||
+            (_authDataSec?.isResonite ?? false);
 
         final bool canLink = isAndroid ? !hasVRC : (!hasVRC || !hasResonite);
         if (canLink) {

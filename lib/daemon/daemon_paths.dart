@@ -74,8 +74,12 @@ class DaemonPaths {
     return candidates.first;
   }
 
-  static String? getCwebpPath() {
-    final filename = Platform.isWindows ? 'cwebp.exe' : 'cwebp';
+  static String? getCwebpPath() => _getBundledBinPath('cwebp');
+
+  static String? getAvifencPath() => _getBundledBinPath('avifenc');
+
+  static String? _getBundledBinPath(String baseName) {
+    final filename = Platform.isWindows ? '$baseName.exe' : baseName;
     final platformDir = Platform.isWindows ? 'windows' : 'linux';
     final candidates = [
       path.join(
@@ -87,7 +91,7 @@ class DaemonPaths {
         platformDir,
         filename,
       ),
-      path.join(getAppSupportDir(), 'cwebp', filename),
+      path.join(getAppSupportDir(), baseName, filename),
       path.join(Directory.current.path, 'assets', 'bin', platformDir, filename),
     ];
     for (final c in candidates) {

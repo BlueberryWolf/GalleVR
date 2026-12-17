@@ -62,6 +62,7 @@ class FlutterWindow : public Win32Window, public flutter::PluginRegistry {
   bool in_size_move_ = false;
   bool pending_show_on_next_frame_ = false;
   bool is_hidden_state_ = false;
+  bool force_quit_requested_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

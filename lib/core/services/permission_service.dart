@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import '../../presentation/theme/app_theme.dart';
+import '../../presentation/widgets/app_dialog.dart';
 import 'dart:developer' as developer;
 
 class PermissionService {
@@ -283,26 +285,14 @@ class PermissionService {
     BuildContext context,
     String title,
     String message,
-  ) async {
-    final result = await showDialog<bool>(
+  ) {
+    return showAppConfirmDialog(
       context: context,
-      builder:
-          (context) => AlertDialog(
-            title: Text(title),
-            content: Text(message),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('Cancel'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('Open Settings'),
-              ),
-            ],
-          ),
+      title: title,
+      message: message,
+      icon: Icons.folder_rounded,
+      iconColor: AppTheme.brandPurple,
+      confirmLabel: 'Open Settings',
     );
-
-    return result ?? false;
   }
 }

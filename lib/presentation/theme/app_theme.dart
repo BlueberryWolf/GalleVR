@@ -184,14 +184,27 @@ class AppTheme {
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: secondaryTextColor,
-          shape: controlShape,
-          padding: buttonPadding,
-          textStyle: const TextStyle(
-            fontFamily: 'Outfit',
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
+        style: ButtonStyle(
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return secondaryTextColor.withValues(alpha: 0.5);
+            }
+            if (states.contains(WidgetState.hovered) ||
+                states.contains(WidgetState.pressed) ||
+                states.contains(WidgetState.focused)) {
+              return Colors.white;
+            }
+            return secondaryTextColor;
+          }),
+          overlayColor: const WidgetStatePropertyAll(buttonHoverColor),
+          shape: WidgetStatePropertyAll(controlShape),
+          padding: const WidgetStatePropertyAll(buttonPadding),
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(
+              fontFamily: 'Outfit',
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
       ),
@@ -244,10 +257,16 @@ class AppTheme {
           borderRadius: BorderRadius.circular(radiusControl),
           borderSide: const BorderSide(color: primaryColor, width: 1.5),
         ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(radiusControl),
+          borderSide: const BorderSide(color: cardBorderColor),
+        ),
         filled: true,
         fillColor: const Color(0xD9191923),
         hintStyle: const TextStyle(color: secondaryTextColor),
         labelStyle: const TextStyle(color: secondaryTextColor),
+        prefixIconColor: secondaryTextColor,
+        suffixIconColor: secondaryTextColor,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 14,
@@ -336,6 +355,18 @@ class AppTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: cardBackgroundColor,
         elevation: 0,
+        titleTextStyle: const TextStyle(
+          fontFamily: 'Outfit',
+          color: textColor,
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+        ),
+        contentTextStyle: const TextStyle(
+          fontFamily: 'Outfit',
+          color: bodyTextColor,
+          fontSize: 14,
+          height: 1.5,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusModal),
           side: const BorderSide(color: cardBorderColor),
@@ -344,6 +375,7 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: buttonColor,
+        actionTextColor: brandPurple,
         contentTextStyle: const TextStyle(
           fontFamily: 'Outfit',
           color: textColor,
@@ -355,6 +387,7 @@ class AppTheme {
         ),
       ),
       tooltipTheme: TooltipThemeData(
+        excludeFromSemantics: true,
         decoration: BoxDecoration(
           color: surfaceBase,
           borderRadius: BorderRadius.circular(radiusTag),
@@ -367,7 +400,7 @@ class AppTheme {
           if (states.contains(WidgetState.selected)) return brandPurple;
           return Colors.transparent;
         }),
-        checkColor: const WidgetStatePropertyAll(Colors.white),
+        checkColor: const WidgetStatePropertyAll(Color(0xFF101018)),
         side: const BorderSide(color: secondaryTextColor, width: 1.5),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(4),

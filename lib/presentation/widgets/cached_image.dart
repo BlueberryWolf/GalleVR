@@ -84,20 +84,27 @@ class _CachedImageState extends State<CachedImage> {
   @override
   void didUpdateWidget(CachedImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.filePath != widget.filePath ||
-        oldWidget.thumbnailSize != widget.thumbnailSize) {
+    if (oldWidget.filePath != widget.filePath) {
       _cachedThumbnailProvider = null;
       _cachedThumbnailKey = null;
       _loadImage();
+    } else if (oldWidget.thumbnailSize != widget.thumbnailSize) {
+      _cachedThumbnailProvider = null;
+      _cachedThumbnailKey = null;
+      if (!Platform.isWindows) {
+        _loadImage();
+      }
     }
   }
 
   Future<void> _loadImage({bool isRetry = false}) async {
     if (!mounted || widget.useOriginal) return;
 
-    setState(() {
-      _isLoading = true;
-    });
+    if (_thumbnailFile == null) {
+      setState(() {
+        _isLoading = true;
+      });
+    }
 
     try {
       final file = await ImageCacheService().getThumbnailFile(

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../core/utils/screenshot_utils.dart';
+import '../data/database/photo_schema.dart';
 import '../data/models/config_model.dart';
 import '../data/models/log_metadata.dart';
 import '../data/models/photo_metadata.dart';
@@ -10,10 +12,7 @@ import '../data/models/verification_models.dart';
 import 'daemon_paths.dart';
 
 class DaemonStorage {
-  static final RegExp _vrcFilenameRegex = RegExp(
-    r'VRChat_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.\d{3}(?:_\d+x\d+)?',
-    caseSensitive: false,
-  );
+  static final RegExp _vrcFilenameRegex = ScreenshotUtils.vrchatFilenameBasePattern;
 
   Database? _db;
   bool _ffiInitialized = false;
@@ -29,8 +28,8 @@ class DaemonStorage {
     _db = await databaseFactoryFfi.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 4,
-        onCreate: _onCreate,
+        version: kPhotoDbVersion,
+        onCreate: (db, _) => createPhotoTables(db),
         onOpen: (db) async {
           try {
             await db.rawQuery('PRAGMA journal_mode = WAL');
@@ -38,103 +37,10 @@ class DaemonStorage {
             await db.execute('PRAGMA cache_size = -512');
           } catch (_) {}
         },
-        onUpgrade: _onUpgrade,
+        onUpgrade: upgradePhotoTables,
       ),
     );
     return _db!;
-  }
-
-  Future<void> _onCreate(Database db, int version) async {
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS photo_metadata (
-        id TEXT PRIMARY KEY,
-        filename TEXT NOT NULL,
-        taken_date INTEGER NOT NULL,
-        local_path TEXT,
-        gallery_url TEXT,
-        views INTEGER DEFAULT 0,
-        is_non_vrcx INTEGER DEFAULT 0,
-        is_edited INTEGER DEFAULT 0,
-        log_checked INTEGER DEFAULT 0,
-        world_id TEXT,
-        world_name TEXT,
-        world_instance_id TEXT,
-        world_access_type TEXT,
-        world_region TEXT,
-        world_owner_id TEXT,
-        world_group_id TEXT,
-        world_group_access_type TEXT,
-        world_can_request_invite INTEGER,
-        world_invite_only INTEGER,
-        application TEXT,
-        taken_global_position TEXT,
-        taken_global_rotation TEXT,
-        taken_global_scale TEXT,
-        camera_fov TEXT,
-        camera_manufacturer TEXT,
-        taken_by_id TEXT,
-        metadata_json TEXT
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS players (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS photo_players (
-        photo_id TEXT NOT NULL,
-        player_id TEXT NOT NULL,
-        PRIMARY KEY (photo_id, player_id),
-        FOREIGN KEY (photo_id) REFERENCES photo_metadata (id) ON DELETE CASCADE,
-        FOREIGN KEY (player_id) REFERENCES players (id) ON DELETE CASCADE
-      )
-    ''');
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_filename ON photo_metadata (filename)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_local_path ON photo_metadata (local_path)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_photo_players_photo ON photo_players (photo_id)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_photo_players_player ON photo_players (player_id)',
-    );
-  }
-
-  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) {
-      try {
-        await db.execute(
-          'ALTER TABLE photo_metadata ADD COLUMN log_checked INTEGER DEFAULT 0',
-        );
-      } catch (_) {}
-    }
-    if (oldVersion < 3) {
-      for (final col in [
-        'application',
-        'taken_global_position',
-        'taken_global_rotation',
-        'taken_global_scale',
-        'camera_fov',
-        'camera_manufacturer',
-        'taken_by_id',
-      ]) {
-        try {
-          await db.execute('ALTER TABLE photo_metadata ADD COLUMN $col TEXT');
-        } catch (_) {}
-      }
-    }
-    if (oldVersion < 4) {
-      try {
-        await db.execute(
-          'ALTER TABLE photo_metadata ADD COLUMN metadata_json TEXT',
-        );
-      } catch (_) {}
-    }
   }
 
   Future<void> shrinkMemory() async {
@@ -170,12 +76,30 @@ class DaemonStorage {
     );
   }
 
+  Map<String, dynamic>? _prefsCache;
+  DateTime? _prefsMtime;
+  int? _prefsSize;
+
   Future<Map<String, dynamic>> _readSharedPrefs() async {
     try {
       final file = File(DaemonPaths.getSharedPrefsPath());
-      if (!await file.exists()) return {};
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        _prefsCache = null;
+        return {};
+      }
+      if (_prefsCache != null &&
+          _prefsMtime == stat.modified &&
+          _prefsSize == stat.size) {
+        return _prefsCache!;
+      }
       final decoded = json.decode(await file.readAsString());
-      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map<String, dynamic>) {
+        _prefsCache = decoded;
+        _prefsMtime = stat.modified;
+        _prefsSize = stat.size;
+        return decoded;
+      }
     } catch (_) {}
     return {};
   }
@@ -186,15 +110,14 @@ class DaemonStorage {
       final tmp = File('$filePath.tmp');
       await tmp.writeAsString(json.encode(map), flush: true);
       await tmp.rename(filePath);
+      final stat = await File(filePath).stat();
+      _prefsCache = Map<String, dynamic>.from(map);
+      _prefsMtime = stat.modified;
+      _prefsSize = stat.size;
     } catch (_) {}
   }
 
-  Future<AuthData?> loadAuthData({bool secondary = false}) async {
-    final prefs = await _readSharedPrefs();
-    final key =
-        secondary
-            ? 'flutter.gallevr_auth_data_secondary'
-            : 'flutter.gallevr_auth_data';
+  AuthData? _parseAuth(Map<String, dynamic> prefs, String key) {
     final raw = prefs[key];
     if (raw is! String || raw.isEmpty) return null;
     try {
@@ -204,8 +127,25 @@ class DaemonStorage {
     }
   }
 
-  Future<void> saveAuthData(AuthData authData, {bool secondary = false}) async {
+  Future<({AuthData? primary, AuthData? secondary})> loadAuthPair() async {
     final prefs = await _readSharedPrefs();
+    return (
+      primary: _parseAuth(prefs, 'flutter.gallevr_auth_data'),
+      secondary: _parseAuth(prefs, 'flutter.gallevr_auth_data_secondary'),
+    );
+  }
+
+  Future<AuthData?> loadAuthData({bool secondary = false}) async {
+    final prefs = await _readSharedPrefs();
+    final key =
+        secondary
+            ? 'flutter.gallevr_auth_data_secondary'
+            : 'flutter.gallevr_auth_data';
+    return _parseAuth(prefs, key);
+  }
+
+  Future<void> saveAuthData(AuthData authData, {bool secondary = false}) async {
+    final prefs = Map<String, dynamic>.from(await _readSharedPrefs());
     final key =
         secondary
             ? 'flutter.gallevr_auth_data_secondary'
@@ -232,7 +172,13 @@ class DaemonStorage {
     }
 
     final root = path.basenameWithoutExtension(metadata.filename);
-    final filenames = <String>{metadata.filename, '$root.png', '$root.webp'}.toList();
+    final filenames =
+        <String>{
+          metadata.filename,
+          '$root.png',
+          '$root.webp',
+          '$root.avif',
+        }.toList();
     final placeholdersF = List.filled(filenames.length, '?').join(',');
     final whereArgs = <Object?>[...filenames];
     var whereClause = 'filename IN ($placeholdersF)';

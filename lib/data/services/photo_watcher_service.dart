@@ -4,8 +4,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path/path.dart' as path;
 import 'dart:developer' as developer;
 
-import '../../core/utils/log_file_watcher.dart';
-import '../../core/utils/resonite_dir_watcher.dart';
+import '../../core/utils/photo_dir_watcher.dart';
 import '../../core/utils/screenshot_utils.dart';
 import '../models/config_model.dart';
 import '../repositories/config_repository.dart';
@@ -19,12 +18,12 @@ class PhotoWatcherService {
   Stream<String> get photoStream => _photoStreamController.stream;
 
   final Set<String> _handledPhotos = {};
+  final Set<String> _pendingPaths = {};
 
-  StreamSubscription<FileSystemEvent>? _vrcWatcherSubscription;
-  StreamSubscription<String>? _logWatcherSubscription;
+  final List<PhotoDirWatcher> _vrcWatchers = [];
+  final List<StreamSubscription<String>> _vrcSubs = [];
   StreamSubscription<String>? _resoniteDirWatcherSubscription;
-  ResoniteDirWatcher? _resoniteDirWatcher;
-  LogFileWatcher? _logFileWatcher;
+  PhotoDirWatcher? _resoniteDirWatcher;
 
   bool _isForegroundServiceRunning = false;
 
@@ -124,10 +123,11 @@ class PhotoWatcherService {
   }
 
   void _rememberHandledPhoto(String photoPath) {
+    final key = ScreenshotUtils.normalizePathKey(photoPath);
     if (_handledPhotos.length >= 500) {
       _handledPhotos.remove(_handledPhotos.first);
     }
-    _handledPhotos.add(photoPath);
+    _handledPhotos.add(key);
   }
 
   void _onReceiveTaskData(Object data) {
@@ -170,32 +170,44 @@ class PhotoWatcherService {
     }
   }
 
+  Future<void> _stopLocalWatchers() async {
+    await _resoniteDirWatcherSubscription?.cancel();
+    _resoniteDirWatcherSubscription = null;
+    await _resoniteDirWatcher?.stopWatching();
+    _resoniteDirWatcher?.dispose();
+    _resoniteDirWatcher = null;
+
+    for (final sub in _vrcSubs) {
+      await sub.cancel();
+    }
+    _vrcSubs.clear();
+    for (final watcher in _vrcWatchers) {
+      await watcher.stopWatching();
+      watcher.dispose();
+    }
+    _vrcWatchers.clear();
+  }
+
   Future<void> startWatching(ConfigModel config) async {
     developer.log(
       'Starting photo watcher service',
       name: 'PhotoWatcherService',
     );
 
-    await _resoniteDirWatcherSubscription?.cancel();
-    _resoniteDirWatcherSubscription = null;
-    await _resoniteDirWatcher?.stopWatching();
-    _resoniteDirWatcher = null;
-    await _vrcWatcherSubscription?.cancel();
-    _vrcWatcherSubscription = null;
-    await _logWatcherSubscription?.cancel();
-    _logWatcherSubscription = null;
-    await _logFileWatcher?.stopWatching();
-    _logFileWatcher = null;
+    await _stopLocalWatchers();
 
     final resoniteDir = config.resonitePhotosDirectory;
     if (resoniteDir.isNotEmpty) {
       try {
-        _resoniteDirWatcher = ResoniteDirWatcher(resoniteDir);
+        _resoniteDirWatcher = PhotoDirWatcher(
+          resoniteDir,
+          matchesFile: ScreenshotUtils.isResonitePhoto,
+        );
         await _resoniteDirWatcher!.startWatching();
         _resoniteDirWatcherSubscription = _resoniteDirWatcher!.photoStream
             .listen((photoPath) => _handleResonitePhoto(photoPath, config));
         developer.log(
-          'Resonite photo watcher (polling) started on: $resoniteDir',
+          'Resonite photo watcher started on: $resoniteDir',
           name: 'PhotoWatcherService',
         );
       } catch (e) {
@@ -206,91 +218,58 @@ class PhotoWatcherService {
       }
     }
 
-    final logsDir = config.logsDirectory;
-    if (logsDir.isNotEmpty) {
-      final directory = Directory(logsDir);
-      try {
-        if (await directory.exists()) {
-          _useForegroundService = Platform.isAndroid;
-
-          if (_useForegroundService) {
-            developer.log(
-              'Using foreground service for photo watching',
-              name: 'PhotoWatcherService',
-            );
-            final success = await _startForegroundService(config);
-            if (!success) {
-              final error = 'Failed to start foreground service';
-              developer.log(error, name: 'PhotoWatcherService');
-              PhotoEventService().notifyError('watcher', error);
-            } else {
-              developer.log(
-                'Foreground service started successfully',
-                name: 'PhotoWatcherService',
-              );
-            }
-          } else {
-            developer.log(
-              'Using in-app log watcher for photo watching',
-              name: 'PhotoWatcherService',
-            );
-
-            try {
-              _logFileWatcher = LogFileWatcher(logsDir);
-              await _logFileWatcher!.startWatching();
-
-              _logWatcherSubscription = _logFileWatcher!.screenshotStream
-                  .listen(
-                    (screenshotPath) =>
-                        _handleScreenshotFromLog(screenshotPath, config),
-                    onError: (e) {
-                      final error = 'Error in log file watcher: $e';
-                      developer.log(error, name: 'PhotoWatcherService');
-                      PhotoEventService().notifyError('watcher', error);
-                    },
-                  );
-
-              try {
-                final photosDir = Directory(config.photosDirectory);
-                if (await photosDir.exists()) {
-                  _vrcWatcherSubscription = photosDir
-                      .watch(events: FileSystemEvent.create, recursive: true)
-                      .listen((event) {
-                        developer.log(
-                          'Native Photos trigger detected: ${event.path}, signaling immediate log check',
-                          name: 'PhotoWatcherService',
-                        );
-                        _logFileWatcher?.checkForUpdates();
-                      });
-                  developer.log(
-                    'Native OS Photo Trigger active (recursive)',
-                    name: 'PhotoWatcherService',
-                  );
-                }
-              } catch (e) {
-                developer.log(
-                  'Native Photo Trigger initialization bypassed ($e), relying solely on polling mode',
-                  name: 'PhotoWatcherService',
-                );
-              }
-
-              developer.log(
-                'Log file watcher started successfully',
-                name: 'PhotoWatcherService',
-              );
-            } catch (e) {
-              final error = 'Failed to start log file watcher: $e';
-              developer.log(error, name: 'PhotoWatcherService');
-              PhotoEventService().notifyError('watcher', error);
-              throw Exception(error);
-            }
-          }
+    if (Platform.isAndroid) {
+      final logsDir = config.logsDirectory;
+      if (logsDir.isNotEmpty && await Directory(logsDir).exists()) {
+        _useForegroundService = true;
+        final success = await _startForegroundService(config);
+        if (!success) {
+          const error = 'Failed to start foreground service';
+          developer.log(error, name: 'PhotoWatcherService');
+          PhotoEventService().notifyError('watcher', error);
         }
+      }
+      return;
+    }
+
+    final vrcDirs = <String>[];
+    final seenDirs = <String>{};
+    void addVrcDir(String? dir) {
+      if (dir == null || dir.isEmpty) return;
+      final key = ScreenshotUtils.normalizePathKey(dir);
+      if (seenDirs.add(key)) vrcDirs.add(dir);
+    }
+
+    addVrcDir(config.photosDirectory);
+    addVrcDir(
+      await ScreenshotUtils.readVRChatPhotosDirectory(config.logsDirectory),
+    );
+
+    for (final dirPath in vrcDirs) {
+      try {
+        final photosDir = Directory(dirPath);
+        if (!await photosDir.exists()) continue;
+        final watcher = PhotoDirWatcher(
+          dirPath,
+          matchesFile: ScreenshotUtils.isVRChatScreenshot,
+        );
+        await watcher.startWatching();
+        final sub = watcher.photoStream.listen(
+          (photoPath) => unawaited(_handleVRChatPhoto(photoPath, config)),
+          onError: (e) {
+            developer.log(
+              'Photos watcher error: $e',
+              name: 'PhotoWatcherService',
+            );
+          },
+        );
+        _vrcWatchers.add(watcher);
+        _vrcSubs.add(sub);
       } catch (e) {
-        final error = 'Failed to access logs directory: $e';
-        developer.log(error, name: 'PhotoWatcherService');
-        PhotoEventService().notifyError('watcher', error);
-        throw Exception(error);
+        developer.log(
+          'Failed to start VRChat photos watcher ($dirPath): $e',
+          name: 'PhotoWatcherService',
+        );
       }
     }
   }
@@ -305,112 +284,81 @@ class PhotoWatcherService {
       await _stopForegroundService();
     }
 
-    await _resoniteDirWatcherSubscription?.cancel();
-    _resoniteDirWatcherSubscription = null;
-    await _resoniteDirWatcher?.stopWatching();
-    _resoniteDirWatcher = null;
-    await _vrcWatcherSubscription?.cancel();
-    _vrcWatcherSubscription = null;
-
-    await _logWatcherSubscription?.cancel();
-    _logWatcherSubscription = null;
-
-    await _logFileWatcher?.stopWatching();
-    _logFileWatcher = null;
+    await _stopLocalWatchers();
   }
 
-  Future<void> _handleScreenshotFromLog(
+  Future<void> _handleVRChatPhoto(
     String screenshotPath,
     ConfigModel config,
   ) async {
-    String finalPath = ScreenshotUtils.translatePlatformPath(
+    final finalPath = ScreenshotUtils.translatePlatformPath(
       screenshotPath,
       config.photosDirectory,
     );
 
-    final file = File(finalPath);
-    final ready = await ScreenshotUtils.waitForFileReady(file, maxAttempts: 25);
-
-    if (!ready) {
-      developer.log(
-        'Screenshot file is not ready or does not exist: $finalPath',
-        name: 'PhotoWatcherService',
-      );
-      return;
-    }
-
     if (!ScreenshotUtils.isVRChatScreenshot(finalPath)) {
-      developer.log(
-        'Ignoring non-VRChat screenshot: $finalPath',
-        name: 'PhotoWatcherService',
-      );
       return;
     }
 
-    final String screenshotDir = path.dirname(path.dirname(finalPath));
+    final key = ScreenshotUtils.normalizePathKey(finalPath);
+    if (_handledPhotos.contains(key) || !_pendingPaths.add(key)) {
+      return;
+    }
 
-    final String canonicalConfigDir = path.canonicalize(config.photosDirectory);
-    final String canonicalScreenshotDir = path.canonicalize(screenshotDir);
+    try {
+      final file = File(finalPath);
+      final ready = await ScreenshotUtils.waitForFileReady(file);
 
-    if (canonicalConfigDir != canonicalScreenshotDir) {
-      developer.log(
-        'Photos directory mismatch detected! Config: ${config.photosDirectory}, actual: $screenshotDir. Aligning settings...',
-        name: 'PhotoWatcherService',
-      );
-      try {
-        final updatedConfig = config.copyWith(photosDirectory: screenshotDir);
-        await ConfigRepository().saveConfig(updatedConfig);
-        await AppServiceManager().updateConfig(updatedConfig);
-      } catch (e) {
+      if (!ready) {
         developer.log(
-          'Error updating photos directory configuration: $e',
+          'Screenshot file is not ready or does not exist: $finalPath',
           name: 'PhotoWatcherService',
         );
+        return;
       }
-    }
 
-    if (_handledPhotos.contains(finalPath)) {
+      _rememberHandledPhoto(finalPath);
+
       developer.log(
-        'Ignoring already handled photo: $finalPath',
+        'New screenshot detected: $finalPath',
         name: 'PhotoWatcherService',
       );
-      return;
+      PhotoEventService().notifyError(
+        'info',
+        'New screenshot detected: ${path.basename(finalPath)}',
+      );
+
+      _photoStreamController.add(finalPath);
+    } finally {
+      _pendingPaths.remove(key);
     }
-
-    _rememberHandledPhoto(finalPath);
-
-    developer.log(
-      'New screenshot detected from log: $finalPath',
-      name: 'PhotoWatcherService',
-    );
-    PhotoEventService().notifyError(
-      'info',
-      'New screenshot detected: ${path.basename(finalPath)}',
-    );
-
-    _photoStreamController.add(finalPath);
   }
 
   Future<void> _handleResonitePhoto(
     String photoPath,
     ConfigModel config,
   ) async {
-    if (_handledPhotos.contains(photoPath)) return;
+    final key = ScreenshotUtils.normalizePathKey(photoPath);
+    if (_handledPhotos.contains(key) || !_pendingPaths.add(key)) return;
 
-    final file = File(photoPath);
-    final ready = await ScreenshotUtils.waitForFileReady(file, maxAttempts: 15);
-    if (!ready) return;
+    try {
+      final file = File(photoPath);
+      final ready = await ScreenshotUtils.waitForFileReady(file);
+      if (!ready) return;
 
-    _rememberHandledPhoto(photoPath);
-    developer.log(
-      'New Resonite screenshot detected: $photoPath',
-      name: 'PhotoWatcherService',
-    );
-    PhotoEventService().notifyError(
-      'info',
-      'New Resonite screenshot detected: ${path.basename(photoPath)}',
-    );
-    _photoStreamController.add(photoPath);
+      _rememberHandledPhoto(photoPath);
+      developer.log(
+        'New Resonite screenshot detected: $photoPath',
+        name: 'PhotoWatcherService',
+      );
+      PhotoEventService().notifyError(
+        'info',
+        'New Resonite screenshot detected: ${path.basename(photoPath)}',
+      );
+      _photoStreamController.add(photoPath);
+    } finally {
+      _pendingPaths.remove(key);
+    }
   }
 
   Future<void> dispose() async {
@@ -437,36 +385,10 @@ class PhotoWatcherService {
     }
 
     try {
-      await _resoniteDirWatcherSubscription?.cancel();
-      _resoniteDirWatcherSubscription = null;
-      await _resoniteDirWatcher?.stopWatching();
-      _resoniteDirWatcher = null;
-      await _vrcWatcherSubscription?.cancel();
-      _vrcWatcherSubscription = null;
+      await _stopLocalWatchers();
     } catch (e) {
       developer.log(
         'Error cancelling watcher subscription: $e',
-        name: 'PhotoWatcherService',
-      );
-    }
-
-    try {
-      await _logWatcherSubscription?.cancel();
-      _logWatcherSubscription = null;
-    } catch (e) {
-      developer.log(
-        'Error cancelling log watcher subscription: $e',
-        name: 'PhotoWatcherService',
-      );
-    }
-
-    try {
-      await _logFileWatcher?.stopWatching();
-      _logFileWatcher?.dispose();
-      _logFileWatcher = null;
-    } catch (e) {
-      developer.log(
-        'Error disposing log file watcher: $e',
         name: 'PhotoWatcherService',
       );
     }

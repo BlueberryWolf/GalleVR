@@ -2,7 +2,6 @@ import 'dart:developer' as developer;
 import 'package:flutter/painting.dart';
 
 import '../image/image_cache_service.dart';
-import '../image/thumbnail_provider.dart';
 import '../isolate/isolate_worker_pool.dart';
 import '../../data/database/app_database.dart';
 import '../../data/services/app_service_manager.dart';
@@ -26,7 +25,6 @@ class MemoryManager {
 
     try {
       CachedImage.clearAllProviders();
-      ThumbnailProvider().clearThumbnails();
     } catch (e) {
       developer.log(
         'Error clearing CachedImage providers: $e',

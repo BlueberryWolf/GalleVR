@@ -9,8 +9,6 @@ class ConfigModel {
 
   final String resonitePhotosDirectory;
 
-  final double compressionDelay;
-
   final bool uploadEnabled;
 
   final bool minimizeToTray;
@@ -21,33 +19,46 @@ class ConfigModel {
 
   final bool autoUpdateEnabled;
 
+  final String uploadFormat;
+
+  final String uploadQuality;
+
   ConfigModel({
     this.soundEnabled = true,
     this.soundVolume = 0.5,
     this.photosDirectory = '',
     this.logsDirectory = '',
     this.resonitePhotosDirectory = '',
-    this.compressionDelay = 0.5,
     this.uploadEnabled = true,
     this.minimizeToTray = true,
     this.startWithWindows = false,
     this.autoCopyGalleryUrl = false,
     this.autoUpdateEnabled = false,
+    this.uploadFormat = 'webp',
+    this.uploadQuality = 'balanced',
   });
 
   factory ConfigModel.fromJson(Map<String, dynamic> json) {
+    final rawFormat = json['uploadFormat'] as String?;
+    final rawQuality = json['uploadQuality'] as String?;
     return ConfigModel(
       soundEnabled: json['soundEnabled'] ?? true,
       soundVolume: (json['soundVolume'] ?? 0.5).toDouble(),
       photosDirectory: json['photosDirectory'] ?? '',
       logsDirectory: json['logsDirectory'] ?? '',
       resonitePhotosDirectory: json['resonitePhotosDirectory'] ?? '',
-      compressionDelay: (json['compressionDelay'] ?? 0.5).toDouble(),
       uploadEnabled: json['uploadEnabled'] ?? true,
       minimizeToTray: json['minimizeToTray'] ?? true,
       startWithWindows: json['startWithWindows'] ?? false,
       autoCopyGalleryUrl: json['autoCopyGalleryUrl'] ?? false,
       autoUpdateEnabled: json['autoUpdateEnabled'] ?? false,
+      uploadFormat: rawFormat == 'avif' ? 'avif' : 'webp',
+      uploadQuality:
+          (rawQuality == 'fast' ||
+                  rawQuality == 'balanced' ||
+                  rawQuality == 'best')
+              ? rawQuality!
+              : 'balanced',
     );
   }
 
@@ -58,12 +69,13 @@ class ConfigModel {
       'photosDirectory': photosDirectory,
       'logsDirectory': logsDirectory,
       'resonitePhotosDirectory': resonitePhotosDirectory,
-      'compressionDelay': compressionDelay,
       'uploadEnabled': uploadEnabled,
       'minimizeToTray': minimizeToTray,
       'startWithWindows': startWithWindows,
       'autoCopyGalleryUrl': autoCopyGalleryUrl,
       'autoUpdateEnabled': autoUpdateEnabled,
+      'uploadFormat': uploadFormat,
+      'uploadQuality': uploadQuality,
     };
   }
 
@@ -73,12 +85,13 @@ class ConfigModel {
     String? photosDirectory,
     String? logsDirectory,
     String? resonitePhotosDirectory,
-    double? compressionDelay,
     bool? uploadEnabled,
     bool? minimizeToTray,
     bool? startWithWindows,
     bool? autoCopyGalleryUrl,
     bool? autoUpdateEnabled,
+    String? uploadFormat,
+    String? uploadQuality,
   }) {
     return ConfigModel(
       soundEnabled: soundEnabled ?? this.soundEnabled,
@@ -87,12 +100,13 @@ class ConfigModel {
       logsDirectory: logsDirectory ?? this.logsDirectory,
       resonitePhotosDirectory:
           resonitePhotosDirectory ?? this.resonitePhotosDirectory,
-      compressionDelay: compressionDelay ?? this.compressionDelay,
       uploadEnabled: uploadEnabled ?? this.uploadEnabled,
       minimizeToTray: minimizeToTray ?? this.minimizeToTray,
       startWithWindows: startWithWindows ?? this.startWithWindows,
       autoCopyGalleryUrl: autoCopyGalleryUrl ?? this.autoCopyGalleryUrl,
       autoUpdateEnabled: autoUpdateEnabled ?? this.autoUpdateEnabled,
+      uploadFormat: uploadFormat ?? this.uploadFormat,
+      uploadQuality: uploadQuality ?? this.uploadQuality,
     );
   }
 }

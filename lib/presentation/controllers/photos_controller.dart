@@ -66,6 +66,7 @@ class PhotosController extends ValueNotifier<PhotosState> {
   StreamSubscription<String>? _photoUploadedSub;
   StreamSubscription<ConfigModel>? _configSub;
   StreamSubscription<AuthData?>? _authSub;
+  Timer? _photoAddedDebounce;
 
   int _currentPage = 0;
   static const int _pageSize = 24;
@@ -84,6 +85,7 @@ class PhotosController extends ValueNotifier<PhotosState> {
 
   @override
   void dispose() {
+    _photoAddedDebounce?.cancel();
     _photoAddedSub?.cancel();
     _photoUploadedSub?.cancel();
     _configSub?.cancel();
@@ -92,7 +94,12 @@ class PhotosController extends ValueNotifier<PhotosState> {
   }
 
   void _subscribeToEvents() {
-    _photoAddedSub = _photoEventService.photoAdded.listen((_) => refresh());
+    _photoAddedSub = _photoEventService.photoAdded.listen((_) {
+      _photoAddedDebounce?.cancel();
+      _photoAddedDebounce = Timer(const Duration(milliseconds: 400), () {
+        refresh();
+      });
+    });
     _photoUploadedSub = _photoEventService.photoUploaded.listen(
       (path) => _refreshMetadata(path),
     );
@@ -121,11 +128,9 @@ class PhotosController extends ValueNotifier<PhotosState> {
     final authDataSec = await VRChatService().loadAuthDataSecondary();
 
     final hasVRC =
-        (authData != null && !authData.userId.startsWith('U-')) ||
-        (authDataSec != null && !authDataSec.userId.startsWith('U-'));
+        (authData?.isVRChat ?? false) || (authDataSec?.isVRChat ?? false);
     final hasResonite =
-        (authData != null && authData.userId.startsWith('U-')) ||
-        (authDataSec != null && authDataSec.userId.startsWith('U-'));
+        (authData?.isResonite ?? false) || (authDataSec?.isResonite ?? false);
 
     final vrcPhotosDir = hasVRC ? _config?.photosDirectory : null;
     final resonitePhotosDir =

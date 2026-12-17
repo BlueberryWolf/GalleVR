@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -103,7 +104,7 @@ class PhotosScreenState extends State<PhotosScreen> {
                       return false;
                     },
                     child: CustomScrollView(
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(0.0),
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(300.0),
                       controller: _scrollController,
                       physics: const AlwaysScrollableScrollPhysics(),
                       key: const PageStorageKey('photos_grid_scroll'),
@@ -377,19 +378,19 @@ class _PhotoGridView extends StatelessWidget {
                 .ceil() +
             1;
         final dpr = MediaQuery.devicePixelRatioOf(context);
-        final decodeWidth = ((tileWidth * dpr / 64).ceil() * 64).clamp(
-          64,
+        final decodeWidth = ((tileWidth * dpr / 256).ceil() * 256).clamp(
+          256,
           2048,
         );
-        ImageCacheService.fitToVisible(
-          count: visibleRows * crossAxisCount,
-          bytesPerImage: decodeWidth * (decodeWidth / _tileAspectRatio) * 4,
-        );
+        final cacheCount = (visibleRows + 2) * crossAxisCount;
+        final bytesPerImage = decodeWidth * (decodeWidth / _tileAspectRatio) * 4;
 
         return _ThrottledGrid(
           key: const ValueKey('throttled_photo_grid'),
           crossAxisCount: crossAxisCount,
           decodeWidth: decodeWidth,
+          cacheCount: cacheCount,
+          bytesPerImage: bytesPerImage,
           state: state,
           onOpenDetails: onOpenDetails,
           onShowOptions: onShowOptions,
@@ -405,6 +406,8 @@ const double _tileAspectRatio = 16 / 9;
 class _ThrottledGrid extends StatefulWidget {
   final int crossAxisCount;
   final int decodeWidth;
+  final int cacheCount;
+  final double bytesPerImage;
   final PhotosState state;
   final Function(int) onOpenDetails;
   final Function(FileSystemEntity, PhotoMetadata?) onShowOptions;
@@ -413,6 +416,8 @@ class _ThrottledGrid extends StatefulWidget {
     super.key,
     required this.crossAxisCount,
     required this.decodeWidth,
+    required this.cacheCount,
+    required this.bytesPerImage,
     required this.state,
     required this.onOpenDetails,
     required this.onShowOptions,
@@ -423,6 +428,49 @@ class _ThrottledGrid extends StatefulWidget {
 }
 
 class _ThrottledGridState extends State<_ThrottledGrid> {
+  late int _appliedDecodeWidth;
+  Timer? _resizeDebounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _appliedDecodeWidth = widget.decodeWidth;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ImageCacheService.fitToVisible(
+        count: widget.cacheCount,
+        bytesPerImage: widget.bytesPerImage,
+      );
+    });
+  }
+
+  @override
+  void didUpdateWidget(_ThrottledGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.decodeWidth != _appliedDecodeWidth ||
+        widget.cacheCount != oldWidget.cacheCount) {
+      _resizeDebounce?.cancel();
+      _resizeDebounce = Timer(const Duration(milliseconds: 300), () {
+        if (!mounted) return;
+        ImageCacheService.fitToVisible(
+          count: widget.cacheCount,
+          bytesPerImage: widget.bytesPerImage,
+        );
+        if (_appliedDecodeWidth != widget.decodeWidth) {
+          setState(() {
+            _appliedDecodeWidth = widget.decodeWidth;
+          });
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _resizeDebounce?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return SliverGrid(
@@ -466,7 +514,7 @@ class _ThrottledGridState extends State<_ThrottledGrid> {
             onOptionsPressed: () => widget.onShowOptions(photo, metadata),
             isSelected: isSelected,
             isSelectionMode: isSelectionMode,
-            decodeWidth: widget.decodeWidth,
+            decodeWidth: _appliedDecodeWidth,
           );
         },
         childCount:

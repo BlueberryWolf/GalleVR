@@ -167,13 +167,7 @@ class _WalkthroughDialogState extends State<WalkthroughDialog> {
                       children: [
                         TextButton(
                           onPressed: _finish,
-                          child: const Text(
-                            'Skip',
-                            style: TextStyle(
-                              color: AppTheme.secondaryTextColor,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          child: const Text('Skip'),
                         ),
 
                         Row(
@@ -245,7 +239,7 @@ class _WalkthroughDialogState extends State<WalkthroughDialog> {
                 style: const TextStyle(
                   fontSize: 14,
                   height: 1.6,
-                  color: AppTheme.secondaryTextColor,
+                  color: AppTheme.bodyTextColor,
                 ),
                 textAlign: TextAlign.center,
               ),

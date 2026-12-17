@@ -20,10 +20,7 @@ class PhotoWatcherTaskHandler extends TaskHandler {
   ConfigModel? _config;
 
   final Set<String> _handledPhotos = {};
-
-  Timer? _pollingTimer;
-
-  StreamSubscription<FileSystemEvent>? _watcherSubscription;
+  final Set<String> _pendingPaths = {};
 
   LogFileWatcher? _logFileWatcher;
   StreamSubscription<String>? _logWatcherSubscription;
@@ -104,18 +101,12 @@ class PhotoWatcherTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
-    await _watcherSubscription?.cancel();
-    _watcherSubscription = null;
-
     await _logWatcherSubscription?.cancel();
     _logWatcherSubscription = null;
 
     await _logFileWatcher?.stopWatching();
     _logFileWatcher?.dispose();
     _logFileWatcher = null;
-
-    _pollingTimer?.cancel();
-    _pollingTimer = null;
   }
 
   @override
@@ -134,17 +125,11 @@ class PhotoWatcherTaskHandler extends TaskHandler {
       _config = await _configRepository.loadConfig();
 
       if (_config != null) {
-        await _watcherSubscription?.cancel();
-        _watcherSubscription = null;
-
         await _logWatcherSubscription?.cancel();
         _logWatcherSubscription = null;
 
         await _logFileWatcher?.stopWatching();
         _logFileWatcher = null;
-
-        _pollingTimer?.cancel();
-        _pollingTimer = null;
 
         await _startWatching(_config!);
 
@@ -197,24 +182,14 @@ class PhotoWatcherTaskHandler extends TaskHandler {
     }
   }
 
-  void _handleScreenshotFromLog(String screenshotPath, ConfigModel config) {
-    String finalPath = ScreenshotUtils.translatePlatformPath(
+  Future<void> _handleScreenshotFromLog(
+    String screenshotPath,
+    ConfigModel config,
+  ) async {
+    final finalPath = ScreenshotUtils.translatePlatformPath(
       screenshotPath,
       config.photosDirectory,
     );
-
-    final file = File(finalPath);
-    if (!file.existsSync()) {
-      final errorMsg =
-          'Screenshot detected in log but file not found at: $finalPath';
-      developer.log(errorMsg, name: 'PhotoWatcherTaskHandler');
-
-      FlutterForegroundTask.sendDataToMain({
-        'error':
-            'New photo detected but file is inaccessible. Check storage permissions.\nFile: ${path.basename(finalPath)}',
-      });
-      return;
-    }
 
     if (!ScreenshotUtils.isVRChatScreenshot(finalPath)) {
       developer.log(
@@ -224,46 +199,67 @@ class PhotoWatcherTaskHandler extends TaskHandler {
       return;
     }
 
-    final String screenshotDir = path.dirname(path.dirname(finalPath));
-
-    final String canonicalConfigDir = path.canonicalize(config.photosDirectory);
-    final String canonicalScreenshotDir = path.canonicalize(screenshotDir);
-
-    if (canonicalConfigDir != canonicalScreenshotDir) {
-      developer.log(
-        'Photos directory mismatch detected in background task! Config: ${config.photosDirectory}, actual: $screenshotDir. Aligning settings...',
-        name: 'PhotoWatcherTaskHandler',
-      );
-      try {
-        final updatedConfig = config.copyWith(photosDirectory: screenshotDir);
-        _config = updatedConfig;
-
-        FlutterForegroundTask.sendDataToMain({
-          'action': 'configAligned',
-          'photosDirectory': screenshotDir,
-        });
-      } catch (e) {
-        developer.log(
-          'Error updating photos directory in background task: $e',
-          name: 'PhotoWatcherTaskHandler',
-        );
-      }
-    }
-
-    if (_handledPhotos.contains(finalPath)) {
-      developer.log(
-        'Ignoring already handled photo: $finalPath',
-        name: 'PhotoWatcherTaskHandler',
-      );
+    final key = ScreenshotUtils.normalizePathKey(finalPath);
+    if (_handledPhotos.contains(key) || !_pendingPaths.add(key)) {
       return;
     }
 
-    _handledPhotos.add(finalPath);
-    FlutterForegroundTask.sendDataToMain({'newPhoto': finalPath});
+    try {
+      final file = File(finalPath);
+      final ready = await ScreenshotUtils.waitForFileReady(file);
+      if (!ready) {
+        final errorMsg =
+            'Screenshot detected in log but file not found at: $finalPath';
+        developer.log(errorMsg, name: 'PhotoWatcherTaskHandler');
 
-    FlutterForegroundTask.updateService(
-      notificationTitle: 'GalleVR Photo Watcher',
-      notificationText: 'New screenshot detected: ${path.basename(finalPath)}',
-    );
+        FlutterForegroundTask.sendDataToMain({
+          'error':
+              'New photo detected but file is inaccessible. Check storage permissions.\nFile: ${path.basename(finalPath)}',
+        });
+        return;
+      }
+
+      final String screenshotDir = path.dirname(path.dirname(finalPath));
+
+      final String canonicalConfigDir = path.canonicalize(
+        config.photosDirectory,
+      );
+      final String canonicalScreenshotDir = path.canonicalize(screenshotDir);
+
+      if (canonicalConfigDir != canonicalScreenshotDir) {
+        developer.log(
+          'Photos directory mismatch detected in background task! Config: ${config.photosDirectory}, actual: $screenshotDir. Aligning settings...',
+          name: 'PhotoWatcherTaskHandler',
+        );
+        try {
+          final updatedConfig = config.copyWith(photosDirectory: screenshotDir);
+          _config = updatedConfig;
+
+          FlutterForegroundTask.sendDataToMain({
+            'action': 'configAligned',
+            'photosDirectory': screenshotDir,
+          });
+        } catch (e) {
+          developer.log(
+            'Error updating photos directory in background task: $e',
+            name: 'PhotoWatcherTaskHandler',
+          );
+        }
+      }
+
+      if (_handledPhotos.length >= 500) {
+        _handledPhotos.remove(_handledPhotos.first);
+      }
+      _handledPhotos.add(key);
+      FlutterForegroundTask.sendDataToMain({'newPhoto': finalPath});
+
+      FlutterForegroundTask.updateService(
+        notificationTitle: 'GalleVR Photo Watcher',
+        notificationText:
+            'New screenshot detected: ${path.basename(finalPath)}',
+      );
+    } finally {
+      _pendingPaths.remove(key);
+    }
   }
 }

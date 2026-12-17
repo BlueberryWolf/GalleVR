@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'monitor_screen.dart';
@@ -11,7 +10,6 @@ import '../widgets/tinted_button.dart';
 import '../widgets/walkthrough_dialog.dart';
 import '../controllers/photos_controller.dart';
 import '../../core/image/image_cache_service.dart';
-import '../../data/services/photo_upload_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.initialTabIndex = 0});
@@ -30,7 +28,6 @@ class _HomeScreenState extends State<HomeScreen>
   late AnimationController _fadeController;
   late Animation<double> _fadeAnimation;
   final PhotosController _photosController = PhotosController();
-  bool _showCurlWarning = false;
 
   late final List<_NavItem> _navItems;
 
@@ -39,7 +36,6 @@ class _HomeScreenState extends State<HomeScreen>
     super.initState();
 
     _currentIndex = widget.initialTabIndex;
-    _checkCurl();
 
     _navItems = [
       _NavItem(
@@ -104,13 +100,11 @@ class _HomeScreenState extends State<HomeScreen>
   Widget build(BuildContext context) {
     final isSmallScreen = _isSmallScreen(context);
     final contentStack = Expanded(
-      child: RepaintBoundary(
-        child: FadeTransition(
-          opacity: _fadeAnimation,
-          child: KeyedSubtree(
-            key: ValueKey<int>(_currentIndex),
-            child: _navItems[_currentIndex].screen,
-          ),
+      child: FadeTransition(
+        opacity: _fadeAnimation,
+        child: KeyedSubtree(
+          key: ValueKey<int>(_currentIndex),
+          child: _navItems[_currentIndex].screen,
         ),
       ),
     );
@@ -122,74 +116,12 @@ class _HomeScreenState extends State<HomeScreen>
         children: [
           if (!isSmallScreen) _buildDesktopSidebar(),
           Expanded(
-            child: RepaintBoundary(
-              child: Column(
-                children: [
-                  _buildHeader(isSmallScreen),
-                  if (_showCurlWarning) _buildCurlWarningBanner(),
-                  contentStack,
-                ],
-              ),
+            child: Column(
+              children: [
+                _buildHeader(isSmallScreen),
+                contentStack,
+              ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _checkCurl() async {
-    if (Platform.isWindows || Platform.isLinux) {
-      final hasCurl = await PhotoUploadService.checkCurlInstalled();
-      if (!hasCurl && mounted) {
-        setState(() {
-          _showCurlWarning = true;
-        });
-      }
-    }
-  }
-
-  Widget _buildCurlWarningBanner() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppTheme.tint(AppTheme.warningColor, 0.10),
-        border: Border(
-          bottom: BorderSide(
-            color: AppTheme.warningColor.withValues(alpha: 0.30),
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.warning_amber_rounded,
-            color: AppTheme.warningColor,
-            size: 18,
-          ),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Text(
-              'curl is not installed on your system. GalleVR will use a slower fallback uploader.',
-              style: TextStyle(
-                color: AppTheme.textColor,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          _GhostIconButton(
-            icon: Icons.close_rounded,
-            iconSize: 18,
-            size: 32,
-            color: AppTheme.secondaryTextColor,
-            tooltip: 'Dismiss',
-            onTap: () {
-              setState(() {
-                _showCurlWarning = false;
-              });
-            },
           ),
         ],
       ),
@@ -198,10 +130,16 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _buildHeader(bool isSmallScreen) {
     final current = _navItems[_currentIndex];
+    final topInset = isSmallScreen ? MediaQuery.paddingOf(context).top : 0.0;
 
     return Container(
-      height: isSmallScreen ? 56 : 64,
-      padding: EdgeInsets.symmetric(horizontal: isSmallScreen ? 16 : 28),
+      height: (isSmallScreen ? 56 : 64) + topInset,
+      padding: EdgeInsets.fromLTRB(
+        isSmallScreen ? 16 : 28,
+        topInset,
+        isSmallScreen ? 16 : 28,
+        0,
+      ),
       decoration: const BoxDecoration(
         color: AppTheme.chromeColor,
         border: Border(
@@ -313,46 +251,48 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildDesktopSidebar() {
-    return RepaintBoundary(
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: const Cubic(0.25, 0.1, 0.25, 1.0),
-        width: _isSidebarCollapsed ? 70 : 250,
-        decoration: const BoxDecoration(
-          color: AppTheme.chromeColor,
-          border: Border(
-            right: BorderSide(color: AppTheme.sidebarBorderColor, width: 1),
-          ),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: const Cubic(0.25, 0.1, 0.25, 1.0),
+      width: _isSidebarCollapsed ? 70 : 250,
+      decoration: const BoxDecoration(
+        color: AppTheme.chromeColor,
+        border: Border(
+          right: BorderSide(color: AppTheme.sidebarBorderColor, width: 1),
         ),
-        child: Column(
-          children: [
-            _buildSidebarHeader(),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                children: _buildNavItems(),
+      ),
+      clipBehavior: Clip.hardEdge,
+      child: Column(
+        children: [
+          _buildSidebarHeader(),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
               ),
+              children: _buildNavItems(),
             ),
-            _buildSidebarToggle(),
-          ],
-        ),
+          ),
+          _buildSidebarToggle(),
+        ],
       ),
     );
   }
 
   Widget _buildBottomNavBar(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
     return RepaintBoundary(
       child: Container(
+        padding: EdgeInsets.only(bottom: bottomInset),
         decoration: const BoxDecoration(
           color: AppTheme.chromeColor,
           border: Border(
             top: BorderSide(color: AppTheme.headerBorderColor, width: 1),
           ),
         ),
-        height: 60,
+        height: 60 + bottomInset,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children:
@@ -410,34 +350,45 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildSidebarHeader() {
     return SizedBox(
       height: 100,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          if (!_isSidebarCollapsed)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: ClipRect(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            AnimatedOpacity(
+              opacity: _isSidebarCollapsed ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              child: OverflowBox(
+                maxWidth: 210,
+                maxHeight: 64,
+                child: Image.asset(
+                  'assets/images/logo.png',
+                  height: 64,
+                  cacheHeight: 128,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            AnimatedOpacity(
+              opacity: _isSidebarCollapsed ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
               child: Image.asset(
-                'assets/images/logo.png',
-                height: 64,
-                cacheHeight: 128,
+                'assets/images/square.png',
+                height: 44,
+                width: 44,
+                cacheHeight: 88,
                 fit: BoxFit.contain,
               ),
-            )
-          else
-            Image.asset(
-              'assets/images/square.png',
-              height: 48,
-              width: 48,
-              cacheHeight: 96,
-              fit: BoxFit.contain,
             ),
-          const Positioned(
-            bottom: 0,
-            left: 16,
-            right: 16,
-            child: Divider(height: 1, color: Color(0x1AFFFFFF)),
-          ),
-        ],
+            const Positioned(
+              bottom: 0,
+              left: 16,
+              right: 16,
+              child: Divider(height: 1, color: Color(0x1AFFFFFF)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -570,51 +521,67 @@ class _SidebarNavTileState extends State<_SidebarNavTile> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
           height: widget.height,
-          padding: const EdgeInsets.symmetric(horizontal: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.circular(AppTheme.radiusCard),
           ),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 40,
-                height: 40,
-                child: Center(
-                  child: AnimatedScale(
-                    scale: (widget.isSelected || _isHovered) ? 1.1 : 1.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOut,
-                    child: Icon(widget.icon, color: widget.iconColor, size: 22),
-                  ),
+          child: ClipRect(
+            child: OverflowBox(
+              alignment: Alignment.centerLeft,
+              minWidth: 0,
+              maxWidth: 221,
+              child: SizedBox(
+                width: 221,
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: Center(
+                        child: AnimatedScale(
+                          scale: (widget.isSelected || _isHovered) ? 1.1 : 1.0,
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOut,
+                          child: Icon(
+                            widget.icon,
+                            color: widget.iconColor,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: AnimatedOpacity(
+                        opacity: widget.isCollapsed ? 0.0 : 1.0,
+                        duration: const Duration(milliseconds: 150),
+                        curve: Curves.easeOut,
+                        child: Text(
+                          widget.label,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight:
+                                widget.isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w600,
+                            color: textColor,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              if (!widget.isCollapsed) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    widget.label,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight:
-                          widget.isSelected ? FontWeight.w700 : FontWeight.w600,
-                      color: textColor,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
     );
 
-    if (widget.tooltip != null) {
-      return Tooltip(message: widget.tooltip!, child: tile);
-    }
-    return tile;
+    return Tooltip(message: widget.tooltip ?? '', child: tile);
   }
 }
 
@@ -638,17 +605,11 @@ class _GhostIconButton extends StatefulWidget {
   final IconData icon;
   final VoidCallback onTap;
   final String tooltip;
-  final double size;
-  final double iconSize;
-  final Color color;
 
   const _GhostIconButton({
     required this.icon,
     required this.onTap,
     required this.tooltip,
-    this.size = 44,
-    this.iconSize = 20,
-    this.color = AppTheme.textColor,
   });
 
   @override
@@ -671,8 +632,8 @@ class _GhostIconButtonState extends State<_GhostIconButton> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
-            width: widget.size,
-            height: widget.size,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
               color: _isHovered ? AppTheme.buttonHoverColor : Colors.transparent,
               borderRadius: BorderRadius.circular(AppTheme.radiusControl),
@@ -680,8 +641,8 @@ class _GhostIconButtonState extends State<_GhostIconButton> {
             alignment: Alignment.center,
             child: Icon(
               widget.icon,
-              size: widget.iconSize,
-              color: _isHovered ? AppTheme.textColor : widget.color,
+              size: 20,
+              color: AppTheme.textColor,
             ),
           ),
         ),

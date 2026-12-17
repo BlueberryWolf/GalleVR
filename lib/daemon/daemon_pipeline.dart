@@ -6,9 +6,10 @@ import 'package:path/path.dart' as path;
 
 import '../core/image/image_dimensions_reader.dart';
 import '../core/metadata/vrcx_metadata_extractor.dart';
-import '../core/utils/log_file_watcher.dart';
-import '../core/utils/resonite_dir_watcher.dart';
+import '../core/utils/photo_dir_watcher.dart';
 import '../core/utils/screenshot_utils.dart';
+import '../core/utils/upload_client.dart';
+import '../core/webp/cwebp_runner.dart';
 import '../data/models/config_model.dart';
 import '../data/models/log_metadata.dart';
 import '../data/models/photo_metadata.dart';
@@ -32,18 +33,25 @@ class DaemonPipeline {
   final LogParserService _logParser = LogParserService();
 
   ConfigModel? _config;
-  LogFileWatcher? _logFileWatcher;
-  ResoniteDirWatcher? _resoniteDirWatcher;
-  StreamSubscription<String>? _logSub;
+  final List<PhotoDirWatcher> _vrcWatchers = [];
+  final List<StreamSubscription<String>> _vrcSubs = [];
+  PhotoDirWatcher? _resoniteWatcher;
   StreamSubscription<String>? _resoniteSub;
-  StreamSubscription<FileSystemEvent>? _vrcDirSub;
 
   final Set<String> _handledPhotos = {};
+  final Set<String> _pendingPaths = {};
   final List<Map<String, dynamic>> _eventHistory = [];
+
+  final _compressLock = Semaphore(2);
+  final _uploadLock = Semaphore(4);
+  final _client = UploadClient();
+  final _batch = UploadBatch();
 
   bool _isWatching = false;
   final Map<String, DateTime> _verifiedCache = {};
   final Map<String, DateTime> _tosAcceptedCache = {};
+  final Map<String, Future<bool>> _inFlightVerify = {};
+  final Map<String, Future<bool>> _inFlightTos = {};
 
   DaemonPipeline({
     required DaemonStorage storage,
@@ -100,9 +108,12 @@ class DaemonPipeline {
 
     if (config.resonitePhotosDirectory.isNotEmpty) {
       try {
-        _resoniteDirWatcher = ResoniteDirWatcher(config.resonitePhotosDirectory);
-        await _resoniteDirWatcher!.startWatching();
-        _resoniteSub = _resoniteDirWatcher!.photoStream.listen(
+        _resoniteWatcher = PhotoDirWatcher(
+          config.resonitePhotosDirectory,
+          matchesFile: ScreenshotUtils.isResonitePhoto,
+        );
+        await _resoniteWatcher!.startWatching();
+        _resoniteSub = _resoniteWatcher!.photoStream.listen(
           (photoPath) => _handleResonitePhoto(photoPath),
         );
         startedAny = true;
@@ -111,31 +122,37 @@ class DaemonPipeline {
       }
     }
 
-    if (config.logsDirectory.isNotEmpty) {
-      final logsDir = Directory(config.logsDirectory);
-      if (await logsDir.exists()) {
-        try {
-          _logFileWatcher = LogFileWatcher(config.logsDirectory);
-          await _logFileWatcher!.startWatching();
-          _logSub = _logFileWatcher!.screenshotStream.listen(
-            (screenshotPath) => _handleScreenshotFromLog(screenshotPath),
-            onError: (e) => _recordEvent('watcher', 'Log watcher error: $e'),
-          );
+    final vrcDirs = <String>[];
+    final seenDirs = <String>{};
+    void addVrcDir(String? dir) {
+      if (dir == null || dir.isEmpty) return;
+      final key = ScreenshotUtils.normalizePathKey(dir);
+      if (seenDirs.add(key)) vrcDirs.add(dir);
+    }
 
-          if (config.photosDirectory.isNotEmpty) {
-            final photosDir = Directory(config.photosDirectory);
-            if (await photosDir.exists()) {
-              try {
-                _vrcDirSub = photosDir
-                    .watch(events: FileSystemEvent.create, recursive: true)
-                    .listen((_) => _logFileWatcher?.checkForUpdates());
-              } catch (_) {}
-            }
-          }
-          startedAny = true;
-        } catch (e) {
-          _recordEvent('watcher', 'Failed to start VRChat log watcher: $e');
-        }
+    addVrcDir(config.photosDirectory);
+    addVrcDir(
+      await ScreenshotUtils.readVRChatPhotosDirectory(config.logsDirectory),
+    );
+
+    for (final dirPath in vrcDirs) {
+      final dir = Directory(dirPath);
+      if (!await dir.exists()) continue;
+      try {
+        final watcher = PhotoDirWatcher(
+          dirPath,
+          matchesFile: ScreenshotUtils.isVRChatScreenshot,
+        );
+        await watcher.startWatching();
+        final sub = watcher.photoStream.listen(
+          (photoPath) => unawaited(_handleVRChatPhoto(photoPath)),
+          onError: (e) => _recordEvent('watcher', 'Photos watcher error: $e'),
+        );
+        _vrcWatchers.add(watcher);
+        _vrcSubs.add(sub);
+        startedAny = true;
+      } catch (e) {
+        _recordEvent('watcher', 'Failed to start VRChat photos watcher: $e');
       }
     }
 
@@ -146,16 +163,19 @@ class DaemonPipeline {
   Future<void> stopWatching() async {
     await _resoniteSub?.cancel();
     _resoniteSub = null;
-    await _resoniteDirWatcher?.stopWatching();
-    _resoniteDirWatcher = null;
+    await _resoniteWatcher?.stopWatching();
+    _resoniteWatcher?.dispose();
+    _resoniteWatcher = null;
 
-    await _vrcDirSub?.cancel();
-    _vrcDirSub = null;
-
-    await _logSub?.cancel();
-    _logSub = null;
-    await _logFileWatcher?.stopWatching();
-    _logFileWatcher = null;
+    for (final sub in _vrcSubs) {
+      await sub.cancel();
+    }
+    _vrcSubs.clear();
+    for (final watcher in _vrcWatchers) {
+      await watcher.stopWatching();
+      watcher.dispose();
+    }
+    _vrcWatchers.clear();
 
     if (_isWatching) {
       _isWatching = false;
@@ -164,16 +184,22 @@ class DaemonPipeline {
   }
 
   Future<void> _handleResonitePhoto(String photoPath) async {
-    if (_handledPhotos.contains(photoPath)) return;
-    _rememberHandled(photoPath);
-
-    final file = File(photoPath);
-    if (!await _waitForFileStable(file)) return;
+    final key = ScreenshotUtils.normalizePathKey(photoPath);
+    if (_handledPhotos.contains(key) || !_pendingPaths.add(key)) {
+      return;
+    }
+    try {
+      final file = File(photoPath);
+      if (!await ScreenshotUtils.waitForFileReady(file)) return;
+      _rememberHandled(key);
+    } finally {
+      _pendingPaths.remove(key);
+    }
 
     await _processPhoto(photoPath, isResoniteHint: true);
   }
 
-  Future<void> _handleScreenshotFromLog(String screenshotPath) async {
+  Future<void> _handleVRChatPhoto(String screenshotPath) async {
     final config = _config;
     if (config == null) return;
 
@@ -181,40 +207,33 @@ class DaemonPipeline {
       screenshotPath,
       config.photosDirectory,
     );
+    if (!ScreenshotUtils.isVRChatScreenshot(resolvedPath)) return;
 
-    if (_handledPhotos.contains(resolvedPath)) return;
-
-    final file = File(resolvedPath);
-    for (int i = 0; i < 6; i++) {
-      if (await file.exists()) break;
-      await Future.delayed(const Duration(milliseconds: 500));
+    final key = ScreenshotUtils.normalizePathKey(resolvedPath);
+    if (_handledPhotos.contains(key) || !_pendingPaths.add(key)) {
+      return;
     }
-    if (!await file.exists()) return;
-    if (!await _waitForFileStable(file)) return;
 
-    _rememberHandled(resolvedPath);
+    try {
+      final file = File(resolvedPath);
+      if (!await ScreenshotUtils.waitForFileReady(file)) return;
+      _rememberHandled(key);
+    } finally {
+      _pendingPaths.remove(key);
+    }
+
     await _processPhoto(resolvedPath, isResoniteHint: false);
   }
 
-  void _rememberHandled(String photoPath) {
+  void _rememberHandled(String key) {
     if (_handledPhotos.length >= 500) {
       _handledPhotos.remove(_handledPhotos.first);
     }
-    _handledPhotos.add(photoPath);
+    _handledPhotos.add(key);
   }
 
-  Future<bool> _waitForFileStable(File file) async {
-    int lastSize = -1;
-    for (int i = 0; i < 10; i++) {
-      try {
-        if (!await file.exists()) return false;
-        final size = await file.length();
-        if (size > 0 && size == lastSize) return true;
-        lastSize = size;
-      } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 250));
-    }
-    return lastSize > 0;
+  void _trimWhenIdle() {
+    unawaited(_storage.shrinkMemory().then((_) => _platform.trimMemory()));
   }
 
   Future<void> _processPhoto(
@@ -224,12 +243,16 @@ class DaemonPipeline {
     final config = _config;
     if (config == null) return;
 
+    _batch.begin();
+    bool uploading = false;
+
     try {
       final file = File(sourcePath);
       if (!await file.exists()) return;
 
-      final primaryAuth = await _storage.loadAuthData(secondary: false);
-      final secondaryAuth = await _storage.loadAuthData(secondary: true);
+      final auths = await _storage.loadAuthPair();
+      final primaryAuth = auths.primary;
+      final secondaryAuth = auths.secondary;
 
       final authParams =
           primaryAuth != null
@@ -253,25 +276,28 @@ class DaemonPipeline {
       final LogMetadata? logMetadata =
           isResonite ? null : await _logParser.getLatestLogMetadata(config);
 
-      final uploadAuth = _pickUploadAuth(
+      final uploadAuth = AuthData.pickForPlatform(
         isResonite: isResonite,
-        primaryAuth: primaryAuth,
-        secondaryAuth: secondaryAuth,
+        primary: primaryAuth,
+        secondary: secondaryAuth,
       );
 
       final badges =
           uploadAuth?.badges.map((b) => b.toLowerCase()).toList() ?? const [];
 
-      final webpPath = await _compressToWebP(
-        sourcePath,
-        badges,
-        isResonite: isResonite,
+      final webpPath = await _compressLock.run(
+        () => _compressToWebP(
+          sourcePath,
+          badges,
+          isResonite: isResonite,
+          config: config,
+        ),
       );
       if (webpPath == null) return;
 
       final stats = await file.stat();
       final filename = path.basename(sourcePath);
-      final photoMetadata = PhotoMetadata(
+      var photoMetadata = PhotoMetadata(
         takenDate: stats.modified.millisecondsSinceEpoch,
         filename: filename,
         views: 0,
@@ -293,6 +319,17 @@ class DaemonPipeline {
                         logMetadata?.world == null)),
       );
 
+      if (photoMetadata.application == 'VRChat' && uploadAuth != null) {
+        photoMetadata = photoMetadata.copyWith(
+          players: [
+            Player(
+              id: uploadAuth.userId,
+              name: uploadAuth.displayName ?? uploadAuth.userId,
+            ),
+          ],
+        );
+      }
+
       await _storage.savePhotoMetadata(photoMetadata, primaryAuth: primaryAuth);
 
       var metadataDetails = 'Metadata saved locally';
@@ -305,15 +342,20 @@ class DaemonPipeline {
 
       if (config.uploadEnabled) {
         _recordEvent('info', 'Starting upload process...', photoPath: sourcePath);
-        await _uploadPhoto(
-          webpPath: webpPath,
-          originalPath: sourcePath,
-          photoMetadata: photoMetadata,
-          config: config,
-          isResonite: isResonite,
-          uploadAuth: uploadAuth,
-          primaryAuth: primaryAuth,
-          secondaryAuth: secondaryAuth,
+        uploading = true;
+        unawaited(
+          _uploadLock.run(
+            () => _uploadPhoto(
+              webpPath: webpPath,
+              originalPath: sourcePath,
+              photoMetadata: photoMetadata,
+              config: config,
+              isResonite: isResonite,
+              uploadAuth: uploadAuth,
+              primaryAuth: primaryAuth,
+              secondaryAuth: secondaryAuth,
+            ),
+          ),
         );
       } else {
         _recordEvent(
@@ -330,83 +372,18 @@ class DaemonPipeline {
         photoPath: sourcePath,
       );
     } finally {
-      await _storage.shrinkMemory();
-      _platform.trimMemory();
+      if (!uploading) {
+        _batch.end(onIdle: _trimWhenIdle);
+      }
     }
-  }
-
-  AuthData? _pickUploadAuth({
-    required bool isResonite,
-    required AuthData? primaryAuth,
-    required AuthData? secondaryAuth,
-  }) {
-    if (isResonite) {
-      if (primaryAuth != null && primaryAuth.userId.startsWith('U-')) {
-        return primaryAuth;
-      }
-      if (secondaryAuth != null && secondaryAuth.userId.startsWith('U-')) {
-        return secondaryAuth;
-      }
-      return null;
-    } else {
-      if (primaryAuth != null && !primaryAuth.userId.startsWith('U-')) {
-        return primaryAuth;
-      }
-      if (secondaryAuth != null && !secondaryAuth.userId.startsWith('U-')) {
-        return secondaryAuth;
-      }
-      return null;
-    }
-  }
-
-  Map<String, int> _getTierSettings(List<String> badges) {
-    if (badges.contains('mega_supporter') ||
-        badges.contains('mega supporter')) {
-      return {
-        'maxDimension': 7680,
-        'webpQuality': 95,
-        'maxSizeBytes': 5242880,
-      };
-    } else if (badges.contains('super_supporter') ||
-        badges.contains('super supporter')) {
-      return {
-        'maxDimension': 3840,
-        'webpQuality': 92,
-        'maxSizeBytes': 2621440,
-      };
-    } else if (badges.contains('supporter')) {
-      return {
-        'maxDimension': 2560,
-        'webpQuality': 90,
-        'maxSizeBytes': 1048576,
-      };
-    }
-    return {
-      'maxDimension': 1920,
-      'webpQuality': 85,
-      'maxSizeBytes': 153600,
-    };
-  }
-
-  bool _isValidAspectRatio(int width, int height) {
-    const tol = 0.01;
-    final ratio = width / height;
-    const landscape = 16.0 / 9.0;
-    const portrait = 9.0 / 16.0;
-    return (ratio - landscape).abs() < tol || (ratio - portrait).abs() < tol;
   }
 
   Future<String?> _compressToWebP(
     String sourcePath,
     List<String> badges, {
     required bool isResonite,
+    required ConfigModel config,
   }) async {
-    final cwebpPath = DaemonPaths.getCwebpPath();
-    if (cwebpPath == null) {
-      _recordEvent('processing', 'cwebp binary not found', photoPath: sourcePath);
-      return null;
-    }
-
     final dims = await ImageDimensionsReader.readFromFile(sourcePath);
     if (dims == null || dims.width <= 0 || dims.height <= 0) {
       _recordEvent(
@@ -417,7 +394,7 @@ class DaemonPipeline {
       return null;
     }
 
-    if (!isResonite && !_isValidAspectRatio(dims.width, dims.height)) {
+    if (!isResonite && !isValidVRChatAspectRatio(dims.width, dims.height)) {
       final ratio = (dims.width / dims.height).toStringAsFixed(2);
       _recordEvent(
         'processing',
@@ -427,53 +404,65 @@ class DaemonPipeline {
       return null;
     }
 
-    final tier = _getTierSettings(badges);
-    final maxDim = tier['maxDimension']!;
-    final maxSizeBytes = tier['maxSizeBytes']!;
-    int quality = tier['webpQuality']!;
-
-    int? targetW;
-    int? targetH;
-    if (dims.width > maxDim || dims.height > maxDim) {
-      if (dims.width >= dims.height) {
-        targetW = maxDim;
-        targetH = (dims.height * maxDim / dims.width).round();
-      } else {
-        targetH = maxDim;
-        targetW = (dims.width * maxDim / dims.height).round();
-      }
-    }
-
-    final outDir = DaemonPaths.getTempUploadDir();
-    final outPath = path.join(
-      outDir,
-      '${path.basenameWithoutExtension(sourcePath)}.webp',
+    final plan = computeWebpEncodePlan(
+      width: dims.width,
+      height: dims.height,
+      badges: badges,
     );
+    final preset = parseUploadQuality(config.uploadQuality);
+    final outDir = DaemonPaths.getTempUploadDir();
+    final baseName = path.basenameWithoutExtension(sourcePath);
 
-    for (int attempt = 0; attempt < 5; attempt++) {
-      final args = <String>['-m', '4', '-q', quality.toString()];
-      if (targetW != null && targetH != null) {
-        args.addAll(['-resize', targetW.toString(), targetH.toString()]);
+    if (config.uploadFormat == 'avif') {
+      final avifencPath = DaemonPaths.getAvifencPath();
+      if (avifencPath != null) {
+        final avifPath = path.join(outDir, '$baseName.avif');
+        try {
+          final ok = await runAvifenc(
+            avifencPath: avifencPath,
+            inputPath: sourcePath,
+            outputPath: avifPath,
+            quality: plan.avifQuality,
+            targetWidth: plan.targetWidth,
+            targetHeight: plan.targetHeight,
+            maxSizeBytes: plan.maxSizeBytes,
+            preset: preset,
+          );
+          if (ok && File(avifPath).existsSync()) return avifPath;
+        } catch (e) {
+          _recordEvent(
+            'info',
+            'AVIF encode failed, falling back to WebP: $e',
+            photoPath: sourcePath,
+          );
+        }
       }
-      args.addAll(['-o', outPath, sourcePath]);
-
-      final res = await Process.run(cwebpPath, args);
-      if (res.exitCode != 0) {
-        _recordEvent(
-          'processing',
-          'cwebp failed: ${res.stderr}',
-          photoPath: sourcePath,
-        );
-        return null;
-      }
-
-      final size = await File(outPath).length();
-      if (size <= maxSizeBytes) return outPath;
-
-      quality = (quality - 10).clamp(50, 100);
     }
 
-    return File(outPath).existsSync() ? outPath : null;
+    final cwebpPath = DaemonPaths.getCwebpPath();
+    if (cwebpPath == null) {
+      _recordEvent('processing', 'cwebp binary not found', photoPath: sourcePath);
+      return null;
+    }
+
+    final outPath = path.join(outDir, '$baseName.webp');
+
+    try {
+      await runCwebp(
+        cwebpPath: cwebpPath,
+        inputPath: sourcePath,
+        outputPath: outPath,
+        quality: plan.quality,
+        targetWidth: plan.targetWidth,
+        targetHeight: plan.targetHeight,
+        maxSizeBytes: plan.maxSizeBytes,
+        preset: preset,
+      );
+      return File(outPath).existsSync() ? outPath : null;
+    } catch (e) {
+      _recordEvent('processing', '$e', photoPath: sourcePath);
+      return null;
+    }
   }
 
   Future<bool> _checkVerification(
@@ -488,42 +477,48 @@ class DaemonPipeline {
       return true;
     }
 
-    try {
-      final resp = await http
-          .get(
-            Uri.parse(
-              '$_verifyStatusEndpoint/${Uri.encodeComponent(authData.userId)}',
+    return _inFlightVerify.putIfAbsent(cacheKey, () async {
+      try {
+        final resp = await http
+            .get(
+              Uri.parse(
+                '$_verifyStatusEndpoint/${Uri.encodeComponent(authData.userId)}',
+              ),
+              headers: {
+                'Authorization': 'Bearer ${authData.accessKey}',
+                'Accept': 'application/json',
+              },
+            )
+            .timeout(const Duration(seconds: 10));
+        if (resp.statusCode == 401 ||
+            resp.statusCode == 403 ||
+            resp.statusCode == 404) {
+          _verifiedCache.remove(cacheKey);
+          return false;
+        }
+        if (resp.statusCode != 200) return true;
+        final decoded = json.decode(resp.body) as Map<String, dynamic>;
+        final verified =
+            decoded['status'] == 'verified' || decoded['verified'] == true;
+        if (verified) {
+          _verifiedCache[cacheKey] = now;
+          unawaited(
+            _refreshProfileFromMe(
+              authData,
+              isSecondary: isSecondary,
+              fallbackAgeVerified: decoded['ageVerified'] as bool?,
             ),
-            headers: {
-              'Authorization': 'Bearer ${authData.accessKey}',
-              'Accept': 'application/json',
-            },
-          )
-          .timeout(const Duration(seconds: 10));
-      if (resp.statusCode == 401 ||
-          resp.statusCode == 403 ||
-          resp.statusCode == 404) {
-        _verifiedCache.remove(cacheKey);
-        return false;
+          );
+        } else {
+          _verifiedCache.remove(cacheKey);
+        }
+        return verified;
+      } catch (_) {
+        return true;
+      } finally {
+        _inFlightVerify.remove(cacheKey);
       }
-      if (resp.statusCode != 200) return true;
-      final decoded = json.decode(resp.body) as Map<String, dynamic>;
-      final verified =
-          decoded['status'] == 'verified' || decoded['verified'] == true;
-      if (verified) {
-        _verifiedCache[cacheKey] = now;
-        await _refreshProfileFromMe(
-          authData,
-          isSecondary: isSecondary,
-          fallbackAgeVerified: decoded['ageVerified'] as bool?,
-        );
-      } else {
-        _verifiedCache.remove(cacheKey);
-      }
-      return verified;
-    } catch (_) {
-      return true;
-    }
+    });
   }
 
   Future<void> _refreshProfileFromMe(
@@ -579,25 +574,30 @@ class DaemonPipeline {
         now.difference(lastAccepted) < const Duration(minutes: 5)) {
       return false;
     }
-    try {
-      final resp = await http
-          .get(
-            Uri.parse(_tosStatusEndpoint),
-            headers: {'Authorization': 'Bearer ${authData.accessKey}'},
-          )
-          .timeout(const Duration(seconds: 10));
-      if (resp.statusCode == 200) {
-        final decoded = json.decode(resp.body) as Map<String, dynamic>;
-        final needs = decoded['needsToAccept'] == true;
-        if (!needs) {
-          _tosAcceptedCache[cacheKey] = now;
-        } else {
-          _tosAcceptedCache.remove(cacheKey);
+    return _inFlightTos.putIfAbsent(cacheKey, () async {
+      try {
+        final resp = await http
+            .get(
+              Uri.parse(_tosStatusEndpoint),
+              headers: {'Authorization': 'Bearer ${authData.accessKey}'},
+            )
+            .timeout(const Duration(seconds: 10));
+        if (resp.statusCode == 200) {
+          final decoded = json.decode(resp.body) as Map<String, dynamic>;
+          final needs = decoded['needsToAccept'] == true;
+          if (!needs) {
+            _tosAcceptedCache[cacheKey] = now;
+          } else {
+            _tosAcceptedCache.remove(cacheKey);
+          }
+          return needs;
         }
-        return needs;
+      } catch (_) {
+      } finally {
+        _inFlightTos.remove(cacheKey);
       }
-    } catch (_) {}
-    return false;
+      return false;
+    });
   }
 
   Future<void> _uploadPhoto({
@@ -610,6 +610,9 @@ class DaemonPipeline {
     required AuthData? primaryAuth,
     required AuthData? secondaryAuth,
   }) async {
+    bool ok = false;
+    String? uploadedUrl;
+
     try {
       if (uploadAuth == null) {
         _recordEvent(
@@ -622,11 +625,11 @@ class DaemonPipeline {
 
       final isSecondary =
           secondaryAuth != null && secondaryAuth.userId == uploadAuth.userId;
-      final isVerified = await _checkVerification(
-        uploadAuth,
-        isSecondary: isSecondary,
-      );
-      if (!isVerified) {
+      final checks = await Future.wait([
+        _checkVerification(uploadAuth, isSecondary: isSecondary),
+        _needsToAcceptTOS(uploadAuth),
+      ]);
+      if (!checks[0]) {
         _recordEvent(
           'upload',
           'Account ${uploadAuth.displayName ?? uploadAuth.userId} is not verified. Please verify your account in the Account tab',
@@ -635,7 +638,7 @@ class DaemonPipeline {
         return;
       }
 
-      if (await _needsToAcceptTOS(uploadAuth)) {
+      if (checks[1]) {
         _recordEvent(
           'upload',
           'You need to accept the Terms of Service before uploading photos.',
@@ -665,73 +668,35 @@ class DaemonPipeline {
         }
       }
 
-      var metaToUpload = photoMetadata;
-      if (metaToUpload.application == 'VRChat') {
-        metaToUpload = metaToUpload.copyWith(
-          players: [
-            Player(
-              id: uploadAuth.userId,
-              name: uploadAuth.displayName ?? uploadAuth.userId,
-            ),
-          ],
-        );
-      }
-
-      await _storage.savePhotoMetadata(metaToUpload, primaryAuth: primaryAuth);
-
       final metadataBase64 = base64.encode(
-        utf8.encode(json.encode(metaToUpload.toJson())),
+        utf8.encode(json.encode(photoMetadata.toJson())),
       );
-      final uploadUrlStr =
-          'https://api.gallevr.app/vrchat/photo/upload?user=${Uri.encodeComponent(uploadAuth.userId)}&type=webp';
 
-      String? galleryUrl;
-      try {
-        final curlRes = await Process.run('curl', [
-          '-s',
-          '-X',
-          'POST',
-          uploadUrlStr,
-          '-H',
-          'Content-Type: application/octet-stream',
-          '-H',
-          'Authorization: Bearer ${uploadAuth.accessKey}',
-          '-H',
-          'metadata: $metadataBase64',
-          '--data-binary',
-          '@$webpPath',
-        ]);
-        if (curlRes.exitCode == 0) {
-          final body = curlRes.stdout.toString().trim();
-          if (body.startsWith('http://') || body.startsWith('https://')) {
-            galleryUrl = body;
-          }
-        }
-      } catch (_) {}
+      final uploadType =
+          path.extension(webpPath).toLowerCase() == '.avif' ? 'avif' : 'webp';
+      final res = await _client.upload(
+        filePath: webpPath,
+        userId: uploadAuth.userId,
+        accessKey: uploadAuth.accessKey,
+        metadataBase64: metadataBase64,
+        type: uploadType,
+      );
 
-      if (galleryUrl == null) {
-        final bytes = await File(webpPath).readAsBytes();
-        final req = http.Request('POST', Uri.parse(uploadUrlStr));
-        req.bodyBytes = bytes;
-        req.headers['Content-Type'] = 'application/octet-stream';
-        req.headers['Authorization'] = 'Bearer ${uploadAuth.accessKey}';
-        req.headers['metadata'] = metadataBase64;
-        final streamed = await req.send().timeout(const Duration(seconds: 30));
-        final resp = await http.Response.fromStream(streamed);
-        if (resp.statusCode == 200) {
-          galleryUrl = resp.body.trim();
-        } else {
-          _recordEvent(
-            'upload',
-            'Upload failed with status ${resp.statusCode}: ${resp.body}',
-            photoPath: originalPath,
-          );
-          return;
-        }
+      if (res.statusCode != 200) {
+        _recordEvent(
+          'upload',
+          'Upload failed with status ${res.statusCode}: ${res.body}',
+          photoPath: originalPath,
+        );
+        return;
       }
 
-      final updatedMeta = metaToUpload.copyWith(galleryUrl: galleryUrl);
+      final galleryUrl = res.body;
+      final updatedMeta = photoMetadata.copyWith(galleryUrl: galleryUrl);
       await _storage.savePhotoMetadata(updatedMeta, primaryAuth: primaryAuth);
+
+      ok = true;
+      uploadedUrl = galleryUrl;
 
       _recordEvent(
         'success',
@@ -739,21 +704,34 @@ class DaemonPipeline {
         photoPath: originalPath,
       );
       _emitEvent('photoUploaded', {'path': originalPath, 'url': galleryUrl});
-
-      if (config.soundEnabled) {
-        await _platform.playUploadSound(config.soundVolume);
-      }
-
-      if (config.autoCopyGalleryUrl && galleryUrl.isNotEmpty) {
-        await _platform.copyToClipboard(galleryUrl);
-        _recordEvent(
-          'info',
-          'Gallery URL copied to clipboard',
-          photoPath: originalPath,
-        );
-      }
+    } catch (e) {
+      _recordEvent(
+        'upload',
+        'Network error during upload: $e',
+        photoPath: originalPath,
+      );
     } finally {
       await _tryDelete(webpPath);
+      _batch.end(
+        ok: ok,
+        url: uploadedUrl,
+        onChime:
+            config.soundEnabled
+                ? () => unawaited(_platform.playUploadSound(config.soundVolume))
+                : null,
+        onCopy:
+            config.autoCopyGalleryUrl
+                ? (url) {
+                  unawaited(_platform.copyToClipboard(url));
+                  _recordEvent(
+                    'info',
+                    'Gallery URL copied to clipboard',
+                    photoPath: originalPath,
+                  );
+                }
+                : null,
+        onIdle: _trimWhenIdle,
+      );
     }
   }
 

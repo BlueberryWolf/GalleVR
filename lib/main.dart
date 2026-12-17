@@ -260,7 +260,7 @@ class _GalleVRAppContentState extends State<_GalleVRAppContent> {
     final Widget home =
         onboardingComplete ? const HomeScreen() : const OnboardingScreen();
 
-    return MaterialApp(
+    final app = MaterialApp(
       title: 'GalleVR',
       theme: AppTheme.darkTheme,
       darkTheme: AppTheme.darkTheme,
@@ -302,5 +302,6 @@ class _GalleVRAppContentState extends State<_GalleVRAppContent> {
         ),
       ),
     );
+    return Platform.isWindows ? ExcludeSemantics(child: app) : app;
   }
 }

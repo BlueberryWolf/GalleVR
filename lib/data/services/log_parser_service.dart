@@ -91,9 +91,42 @@ class LogParserService {
     r'\[Behaviour\] OnPlayer(Joined|Left) (.+?) \((.+?)\)',
   );
 
+  static const Duration _burstCacheTtl = Duration(seconds: 2);
+  String? _cachedLogsDir;
+  DateTime? _cachedMetadataAt;
+  LogMetadata? _cachedMetadata;
+  Future<LogMetadata?>? _inFlightParse;
+
   LogParserService();
 
   Future<LogMetadata?> getLatestLogMetadata(ConfigModel config) async {
+    final now = DateTime.now();
+    if (_cachedLogsDir == config.logsDirectory &&
+        _cachedMetadata != null &&
+        _cachedMetadataAt != null &&
+        now.difference(_cachedMetadataAt!) < _burstCacheTtl) {
+      return _cachedMetadata;
+    }
+    if (_cachedLogsDir == config.logsDirectory && _inFlightParse != null) {
+      return _inFlightParse;
+    }
+
+    _cachedLogsDir = config.logsDirectory;
+    final future = _parseLatestLogMetadata(config);
+    _inFlightParse = future;
+    try {
+      final result = await future;
+      _cachedMetadata = result;
+      _cachedMetadataAt = DateTime.now();
+      return result;
+    } finally {
+      if (identical(_inFlightParse, future)) {
+        _inFlightParse = null;
+      }
+    }
+  }
+
+  Future<LogMetadata?> _parseLatestLogMetadata(ConfigModel config) async {
     try {
       final logPath = await _findLatestLogFile(config.logsDirectory);
       if (logPath == null) {

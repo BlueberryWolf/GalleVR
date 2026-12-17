@@ -11,6 +11,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:watcher/watcher.dart';
 
+import '../utils/screenshot_utils.dart';
 import 'platform_service.dart';
 
 class WindowsPlatformService implements PlatformService {
@@ -20,6 +21,17 @@ class WindowsPlatformService implements PlatformService {
   @override
   Future<String> getPhotosDirectory() async {
     try {
+      final fromVrcConfig = await ScreenshotUtils.readVRChatPhotosDirectory(
+        await getLogsDirectory(),
+      );
+      if (fromVrcConfig != null) {
+        developer.log(
+          'Using VRChat photos directory from config.json: $fromVrcConfig',
+          name: 'WindowsPlatformService',
+        );
+        return fromVrcConfig;
+      }
+
       final String userProfile = Platform.environment['USERPROFILE'] ?? '';
       if (userProfile.isEmpty) {
         throw Exception('Could not determine user profile directory');

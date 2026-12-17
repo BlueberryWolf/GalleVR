@@ -235,41 +235,46 @@ class _TOSModalState extends State<TOSModal> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Icon(
-              Icons.error_outline,
-              color: AppTheme.errorColor,
-              size: 48,
+              Icons.error_outline_rounded,
+              color: AppTheme.errorTextColor,
+              size: 44,
             ),
             const SizedBox(height: 16),
             Text(
               _errorMessage,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: AppTheme.errorColor),
+              style: const TextStyle(
+                color: AppTheme.errorTextColor,
+                fontSize: 14,
+              ),
             ),
-            const SizedBox(height: 24),
-            ElevatedButton(
+            const SizedBox(height: 20),
+            TintedButton(
               onPressed: _loadTOSContent,
-              child: const Text('Try Again'),
+              label: 'Try Again',
+              color: AppTheme.brandPurple,
             ),
           ],
         ),
       );
     }
 
+    const bodyStyle = TextStyle(
+      color: AppTheme.bodyTextColor,
+      fontSize: 14,
+      height: 1.6,
+    );
+
     if (_tosData.containsKey('content')) {
       final content = _tosData['content'];
 
       if (content is String) {
-        return SingleChildScrollView(
-          child: Text(content, style: const TextStyle(color: Colors.white)),
-        );
+        return SingleChildScrollView(child: Text(content, style: bodyStyle));
       }
 
       if (content is Map && content.containsKey('message')) {
         return SingleChildScrollView(
-          child: Text(
-            content['message'],
-            style: const TextStyle(color: Colors.white),
-          ),
+          child: Text(content['message'], style: bodyStyle),
         );
       }
 
@@ -277,24 +282,7 @@ class _TOSModalState extends State<TOSModal> {
           content.containsKey('content') &&
           content['content'] is String) {
         return SingleChildScrollView(
-          child: Text(
-            content['content'],
-            style: const TextStyle(color: Colors.white),
-          ),
-        );
-      }
-    }
-
-    if (_tosData.containsKey('content') && _tosData['content'] is Map) {
-      final contentMap = _tosData['content'] as Map;
-
-      if (contentMap.containsKey('content') &&
-          contentMap['content'] is String) {
-        return SingleChildScrollView(
-          child: Text(
-            contentMap['content'],
-            style: const TextStyle(color: Colors.white),
-          ),
+          child: Text(content['content'], style: bodyStyle),
         );
       }
     }
@@ -316,7 +304,7 @@ class _TOSModalState extends State<TOSModal> {
 
       if (mainContent.isNotEmpty) {
         return SingleChildScrollView(
-          child: Text(mainContent, style: const TextStyle(color: Colors.white)),
+          child: Text(mainContent, style: bodyStyle),
         );
       }
     }

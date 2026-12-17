@@ -261,18 +261,20 @@ class _PhotoGridItemState extends State<PhotoGridItem> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                dateStr,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  shadows: textShadow,
+              if (dateStr.isNotEmpty) ...[
+                Text(
+                  dateStr,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    shadows: textShadow,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 4),
+                const SizedBox(height: 4),
+              ],
               Row(
                 children: [
                   if (worldName != null) ...[
@@ -332,6 +334,7 @@ class _PhotoGridItemState extends State<PhotoGridItem> {
       right: 10,
       child: Tooltip(
         message: 'Uploaded to Gallery',
+        excludeFromSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
@@ -340,7 +343,7 @@ class _PhotoGridItemState extends State<PhotoGridItem> {
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
                 color: const Color(0x99000000),
-                borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                borderRadius: BorderRadius.circular(AppTheme.radiusTag),
               ),
               child: const Icon(
                 Icons.cloud_done_rounded,
@@ -392,7 +395,7 @@ class _PhotoGridItemState extends State<PhotoGridItem> {
                   ? const Icon(
                     Icons.check_rounded,
                     size: 16,
-                    color: Colors.white,
+                    color: Color(0xFF101018),
                   )
                   : null,
         ),

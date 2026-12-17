@@ -519,8 +519,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE) {
+    if ((::GetKeyState(VK_MENU) & 0x8000) != 0 &&
+        (::GetKeyState(VK_F4) & 0x8000) != 0) {
+      force_quit_requested_ = true;
+    }
+  }
+
   if (message == WM_CLOSE) {
     SavePlacement();
+    bool is_alt_f4 = force_quit_requested_ ||
+                     ((::GetKeyState(VK_MENU) & 0x8000) != 0 &&
+                      (::GetKeyState(VK_F4) & 0x8000) != 0);
+    force_quit_requested_ = false;
+    if (is_alt_f4) {
+      NotifyDart("onWindowForceQuit");
+      return 0;
+    }
     if (minimize_to_tray_) {
       HideToTray(/*notify_dart=*/true);
       return 0;

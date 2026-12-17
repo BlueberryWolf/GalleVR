@@ -79,6 +79,12 @@ if(DART_EXECUTABLE)
     "${CMAKE_SOURCE_DIR}/../bin/gallevr_daemon.dart"
     "${CMAKE_SOURCE_DIR}/../lib/daemon/*.dart"
     "${CMAKE_SOURCE_DIR}/../lib/core/metadata/*.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/core/native/image_resizer.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/core/utils/*.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/core/webp/cwebp_runner.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/data/database/photo_schema.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/data/models/*.dart"
+    "${CMAKE_SOURCE_DIR}/../lib/data/services/log_parser_service.dart"
   )
   add_custom_command(
     OUTPUT "${GALLEVR_DAEMON_EXE}"
@@ -153,9 +159,14 @@ install(CODE "
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
-install(CODE "
-  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/assets/bin/linux\")
-  " COMPONENT Runtime)
+install(PROGRAMS
+  "${CMAKE_SOURCE_DIR}/../assets/bin/windows/cwebp.exe"
+  "${CMAKE_SOURCE_DIR}/../assets/bin/windows/avifenc.exe"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/assets/bin/windows"
+  COMPONENT Runtime)
+install(FILES "${CMAKE_SOURCE_DIR}/../THIRD_PARTY_LICENSES.txt"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
 
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"

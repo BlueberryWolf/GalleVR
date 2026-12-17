@@ -3,7 +3,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as path;
 
 import '../../data/repositories/config_repository.dart';
-import '../../data/services/mass_upload_service.dart';
 import '../../data/services/manual_upload_service.dart';
 import '../../data/repositories/photo_metadata_repository.dart';
 import '../theme/app_theme.dart';
@@ -26,7 +25,6 @@ class MassUploadScreen extends StatefulWidget {
 
 class _MassUploadScreenState extends State<MassUploadScreen>
     with TickerProviderStateMixin {
-  final MassUploadService _massUploadService = MassUploadService();
   final ManualUploadService _manualUploadService = ManualUploadService();
   final ConfigRepository _configRepository = ConfigRepository();
 
@@ -185,7 +183,7 @@ class _MassUploadScreenState extends State<MassUploadScreen>
                 }
               });
             } else {
-              final result = await _massUploadService.processFile(
+              final result = await _manualUploadService.uploadEditedPhoto(
                 _tasks[taskIndex].path,
                 config,
               );
@@ -701,7 +699,7 @@ class _TaskTile extends StatelessWidget {
           ),
           child: Icon(
             Icons.hourglass_bottom_rounded,
-            color: Colors.white24,
+            color: AppTheme.secondaryTextColor,
             size: iconSize,
           ),
         );

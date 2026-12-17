@@ -32,7 +32,7 @@ class AppServiceManager {
 
   AppServiceManager._internal() {
     authDataStream.listen((authData) async {
-      if (authData != null && authData.userId.startsWith('U-')) {
+      if (authData != null && authData.isResonite) {
         if (_config != null && _config!.resonitePhotosDirectory.isEmpty) {
           try {
             final defaultResoniteDir =
@@ -360,12 +360,6 @@ class AppServiceManager {
           'Background photo processed successfully: $photoPath',
           name: 'AppServiceManager',
         );
-
-        if (Platform.isWindows && windowsService.isHidden.value) {
-          await windowsService.trimMemory();
-        } else if (Platform.isLinux && linuxService.isHidden.value) {
-          await linuxService.trimMemory();
-        }
       }
     } catch (e) {
       developer.log(

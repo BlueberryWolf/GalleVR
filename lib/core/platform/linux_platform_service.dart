@@ -3,6 +3,7 @@ import 'package:path/path.dart' as path;
 import 'package:watcher/watcher.dart';
 import 'dart:developer' as developer;
 
+import '../utils/screenshot_utils.dart';
 import 'platform_service.dart';
 
 class LinuxPlatformService implements PlatformService {
@@ -11,6 +12,13 @@ class LinuxPlatformService implements PlatformService {
 
   @override
   Future<String> getPhotosDirectory() async {
+    final fromVrcConfig = await ScreenshotUtils.readVRChatPhotosDirectory(
+      await getLogsDirectory(),
+    );
+    if (fromVrcConfig != null) {
+      return fromVrcConfig;
+    }
+
     final vrcPath = await _findVRChatCompatDataPath();
     if (vrcPath != null) {
       final photosPath = path.join(

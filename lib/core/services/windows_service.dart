@@ -208,9 +208,7 @@ class WindowsService {
             .invokeMethod('hideWindow')
             .timeout(const Duration(milliseconds: 100));
 
-        if (_daemonManaged) {
-          await DaemonClient().shutdownDaemon();
-        } else {
+        if (!_daemonManaged) {
           developer.log(
             'Cleaning up system tray before exit',
             name: 'WindowsService',
@@ -220,6 +218,7 @@ class WindowsService {
               .timeout(const Duration(milliseconds: 150), onTimeout: () => null);
           developer.log('System tray cleanup completed', name: 'WindowsService');
         }
+        await DaemonClient().shutdownDaemon();
       } catch (e) {
         developer.log(
           'Error during shutdown cleanup: $e',
@@ -443,6 +442,8 @@ class WindowsService {
           showNotification: true,
           alreadyHiddenNatively: true,
         );
+      } else if (call.method == 'onWindowForceQuit') {
+        await exitApplication();
       } else if (call.method == 'onWindowCloseRequest') {
         try {
           if (onCloseRequest != null) {

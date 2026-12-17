@@ -80,6 +80,10 @@ class DaemonPlatform {
   _WakeUiWindowDart? _wakeUiWindow;
   _LaunchDetachedDart? _launchDetached;
 
+  Uint8List? _rawUploadWav;
+  Uint8List? _scaledUploadWav;
+  double? _scaledUploadWavVolume;
+
   DaemonPlatform() {
     if (Platform.isWindows) {
       _loadWindowsLibrary();
@@ -321,8 +325,12 @@ class DaemonPlatform {
 
     if (Platform.isWindows && _playWav != null) {
       try {
-        final raw = await wavFile.readAsBytes();
-        final scaled = _scaleWavVolume(raw, clamped);
+        _rawUploadWav ??= await wavFile.readAsBytes();
+        if (_scaledUploadWav == null || _scaledUploadWavVolume != clamped) {
+          _scaledUploadWav = _scaleWavVolume(_rawUploadWav!, clamped);
+          _scaledUploadWavVolume = clamped;
+        }
+        final scaled = _scaledUploadWav!;
         final ptr = calloc<ffi.Uint8>(scaled.length);
         try {
           ptr.asTypedList(scaled.length).setAll(0, scaled);

@@ -146,9 +146,14 @@ install(CODE "
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
-install(CODE "
-  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/assets/bin/windows\")
-  " COMPONENT Runtime)
+install(PROGRAMS
+  "${CMAKE_SOURCE_DIR}/../assets/bin/linux/cwebp"
+  "${CMAKE_SOURCE_DIR}/../assets/bin/linux/avifenc"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/${FLUTTER_ASSET_DIR_NAME}/assets/bin/linux"
+  COMPONENT Runtime)
+install(FILES "${CMAKE_SOURCE_DIR}/../THIRD_PARTY_LICENSES.txt"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
 
 # Install the AOT library on non-Debug builds only.
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")

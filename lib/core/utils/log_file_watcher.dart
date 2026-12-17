@@ -4,21 +4,27 @@ import 'dart:io';
 import 'dart:developer' as developer;
 import 'package:path/path.dart' as path;
 
+import 'screenshot_utils.dart';
+
 class LogFileWatcher {
   static const String _logPattern = 'output_log_';
   static final RegExp _screenshotRegex = RegExp(
-    r'\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2} Debug\s+-\s+\[VRC Camera\] Took screenshot to: (.+\.png)',
+    r'\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2} \w+\s+-\s+\[VRC Camera\] Took screenshot to: (.+\.png)',
   );
 
   final String _logsDirectory;
   final StreamController<String> _screenshotController =
       StreamController<String>.broadcast();
 
-  Timer? _pollingTimer;
-  Timer? _logFileCheckTimer;
+  Timer? _fallbackTimer;
   String? _currentLogFile;
   DateTime? _currentLogFileModified;
+  DateTime? _lastNewerLogCheck;
   int _lastPosition = 0;
+  bool _isChecking = false;
+  bool _recheckPending = false;
+  bool _forceNewerScanPending = false;
+  bool _isStopped = true;
   final Set<String> _processedScreenshots = <String>{};
   StreamSubscription<FileSystemEvent>? _logsWatcherSubscription;
 
@@ -33,39 +39,81 @@ class LogFileWatcher {
     );
 
     await stopWatching();
+    _isStopped = false;
 
     await _findCurrentLogFile();
 
-    if (_currentLogFile == null) {
+    if (_currentLogFile != null) {
       developer.log(
-        'No log file found in $_logsDirectory',
+        'Watching log file: $_currentLogFile',
         name: 'LogFileWatcher',
       );
-      return;
+    } else {
+      developer.log(
+        'No log file yet in $_logsDirectory, waiting for VRChat to create one',
+        name: 'LogFileWatcher',
+      );
     }
 
-    developer.log(
-      'Watching log file: $_currentLogFile',
-      name: 'LogFileWatcher',
-    );
+    await _attachDirWatcher();
+    if (_logsWatcherSubscription == null) {
+      _startFallbackTimer();
+    }
+  }
 
-    bool nativeWatcherActive = false;
+  void _startFallbackTimer() {
+    if (_isStopped || _fallbackTimer != null) return;
+    _fallbackTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => checkForUpdates(forceNewerLogScan: true),
+    );
+  }
+
+  Future<void> _attachDirWatcher() async {
+    if (_logsWatcherSubscription != null || _isStopped) return;
     try {
       final logsDir = Directory(_logsDirectory);
       if (await logsDir.exists()) {
-        _logsWatcherSubscription = logsDir.watch().listen((event) {
-          if (event.type == FileSystemEvent.modify) {
-            if (event.path == _currentLogFile) {
-              checkForUpdates();
-            }
-          } else if (event.type == FileSystemEvent.create) {
-            final fileName = path.basename(event.path);
-            if (fileName.startsWith(_logPattern)) {
-              _checkForNewerLogFile();
-            }
-          }
-        });
-        nativeWatcherActive = true;
+        _logsWatcherSubscription = logsDir
+            .watch(
+              events:
+                  FileSystemEvent.create |
+                  FileSystemEvent.modify |
+                  FileSystemEvent.move,
+            )
+            .listen(
+              (event) {
+                final eventPath =
+                    event is FileSystemMoveEvent
+                        ? (event.destination ?? event.path)
+                        : event.path;
+                final fileName = path.basename(eventPath);
+                if (!fileName.startsWith(_logPattern)) return;
+
+                if (_currentLogFile != null &&
+                    ScreenshotUtils.normalizePathKey(eventPath) ==
+                        ScreenshotUtils.normalizePathKey(_currentLogFile!)) {
+                  checkForUpdates();
+                } else {
+                  checkForUpdates(forceNewerLogScan: true);
+                }
+              },
+              onError: (e) {
+                developer.log(
+                  'Logs directory watcher error: $e',
+                  name: 'LogFileWatcher',
+                );
+                _logsWatcherSubscription?.cancel();
+                _logsWatcherSubscription = null;
+                _startFallbackTimer();
+              },
+              onDone: () {
+                _logsWatcherSubscription = null;
+                _startFallbackTimer();
+              },
+            );
+        _fallbackTimer?.cancel();
+        _fallbackTimer = null;
         developer.log('Logs directory watcher active', name: 'LogFileWatcher');
       }
     } catch (e) {
@@ -74,32 +122,20 @@ class LogFileWatcher {
         name: 'LogFileWatcher',
       );
     }
-
-    _pollingTimer = Timer.periodic(
-      nativeWatcherActive
-          ? const Duration(seconds: 30)
-          : const Duration(seconds: 5),
-      (_) => checkForUpdates(),
-    );
-
-    _logFileCheckTimer = Timer.periodic(
-      nativeWatcherActive
-          ? const Duration(minutes: 5)
-          : const Duration(seconds: 60),
-      (_) => _checkForNewerLogFile(),
-    );
   }
 
   Future<void> stopWatching() async {
-    _pollingTimer?.cancel();
-    _pollingTimer = null;
-    _logFileCheckTimer?.cancel();
-    _logFileCheckTimer = null;
-    _logsWatcherSubscription?.cancel();
+    _isStopped = true;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    await _logsWatcherSubscription?.cancel();
     _logsWatcherSubscription = null;
     _currentLogFile = null;
     _currentLogFileModified = null;
+    _lastNewerLogCheck = null;
     _lastPosition = 0;
+    _recheckPending = false;
+    _forceNewerScanPending = false;
     _processedScreenshots.clear();
     developer.log('Stopped log file watcher', name: 'LogFileWatcher');
   }
@@ -109,39 +145,43 @@ class LogFileWatcher {
     _screenshotController.close();
   }
 
-  Future<void> _findCurrentLogFile() async {
-    try {
-      final logsDir = Directory(_logsDirectory);
-      if (!await logsDir.exists()) {
-        developer.log(
-          'Logs directory does not exist: $_logsDirectory',
-          name: 'LogFileWatcher',
-        );
-        return;
-      }
+  Future<({File file, DateTime modified, int size})?> _findLatestLogEntry() async {
+    final logsDir = Directory(_logsDirectory);
+    if (!await logsDir.exists()) return null;
 
-      File? latestLogFile;
-      DateTime? latestModified;
+    File? latestLogFile;
+    DateTime? latestModified;
+    int latestSize = 0;
 
-      await for (final entity in logsDir.list()) {
-        if (entity is File) {
-          final fileName = path.basename(entity.path);
-          if (fileName.startsWith(_logPattern)) {
-            final stat = await entity.stat();
-            if (latestModified == null ||
-                stat.modified.isAfter(latestModified)) {
-              latestModified = stat.modified;
-              latestLogFile = entity;
-            }
+    await for (final entity in logsDir.list()) {
+      if (entity is File) {
+        final fileName = path.basename(entity.path);
+        if (fileName.startsWith(_logPattern)) {
+          final stat = await entity.stat();
+          if (latestModified == null ||
+              stat.modified.isAfter(latestModified) ||
+              (stat.modified.isAtSameMomentAs(latestModified) &&
+                  fileName.compareTo(path.basename(latestLogFile!.path)) > 0)) {
+            latestModified = stat.modified;
+            latestLogFile = entity;
+            latestSize = stat.size;
           }
         }
       }
+    }
 
-      if (latestLogFile != null) {
-        _currentLogFile = latestLogFile.path;
-        _currentLogFileModified = latestModified;
-        final stat = await latestLogFile.stat();
-        _lastPosition = stat.size;
+    if (latestLogFile == null || latestModified == null) return null;
+    return (file: latestLogFile, modified: latestModified, size: latestSize);
+  }
+
+  Future<void> _findCurrentLogFile() async {
+    try {
+      final latest = await _findLatestLogEntry();
+      _lastNewerLogCheck = DateTime.now();
+      if (latest != null) {
+        _currentLogFile = latest.file.path;
+        _currentLogFileModified = latest.modified;
+        _lastPosition = latest.size;
         developer.log(
           'Found current log file: $_currentLogFile (size: $_lastPosition)',
           name: 'LogFileWatcher',
@@ -155,11 +195,75 @@ class LogFileWatcher {
     }
   }
 
-  Future<void> checkForUpdates() async {
-    if (_currentLogFile == null) {
-      await _findCurrentLogFile();
+  Future<void> _switchToNewerLogIfNeeded() async {
+    try {
+      _lastNewerLogCheck = DateTime.now();
+      final latest = await _findLatestLogEntry();
+      if (latest == null) return;
+
+      final isDifferentFile =
+          _currentLogFile == null ||
+          ScreenshotUtils.normalizePathKey(latest.file.path) !=
+              ScreenshotUtils.normalizePathKey(_currentLogFile!);
+      final isNewer =
+          _currentLogFile == null ||
+          _currentLogFileModified == null ||
+          latest.modified.isAfter(_currentLogFileModified!);
+
+      if (isDifferentFile && isNewer) {
+        developer.log(
+          'Switched to newer log file: ${latest.file.path}',
+          name: 'LogFileWatcher',
+        );
+        _currentLogFile = latest.file.path;
+        _currentLogFileModified = latest.modified;
+        _lastPosition = 0;
+      }
+    } catch (e) {
+      developer.log(
+        'Error checking for newer log file: $e',
+        name: 'LogFileWatcher',
+      );
+    }
+  }
+
+  Future<void> checkForUpdates({bool forceNewerLogScan = false}) async {
+    if (_isStopped) return;
+    if (_isChecking) {
+      _recheckPending = true;
+      if (forceNewerLogScan) _forceNewerScanPending = true;
       return;
     }
+
+    _isChecking = true;
+    var scanNewer = forceNewerLogScan;
+    try {
+      while (!_isStopped) {
+        _recheckPending = false;
+        _forceNewerScanPending = false;
+        await _checkForUpdatesOnce(forceNewerLogScan: scanNewer);
+        if (!_recheckPending) break;
+        scanNewer = _forceNewerScanPending;
+      }
+    } finally {
+      _isChecking = false;
+    }
+  }
+
+  Future<void> _checkForUpdatesOnce({required bool forceNewerLogScan}) async {
+    if (_logsWatcherSubscription == null) {
+      await _attachDirWatcher();
+    }
+
+    final now = DateTime.now();
+    if (forceNewerLogScan ||
+        _currentLogFile == null ||
+        _lastNewerLogCheck == null ||
+        now.difference(_lastNewerLogCheck!) >= const Duration(seconds: 3)) {
+      await _switchToNewerLogIfNeeded();
+    }
+
+    if (_currentLogFile == null) return;
 
     try {
       final logFile = File(_currentLogFile!);
@@ -169,11 +273,17 @@ class LogFileWatcher {
           'Log file no longer exists: $_currentLogFile',
           name: 'LogFileWatcher',
         );
-        await _findCurrentLogFile();
-        return;
+        _currentLogFile = null;
+        _currentLogFileModified = null;
+        await _switchToNewerLogIfNeeded();
+        if (_currentLogFile == null) return;
       }
 
-      final currentSize = stat.size;
+      final activeFile = File(_currentLogFile!);
+      final activeStat = await activeFile.stat();
+      if (activeStat.type == FileSystemEntityType.notFound) return;
+
+      final currentSize = activeStat.size;
 
       if (currentSize < _lastPosition) {
         developer.log(
@@ -184,74 +294,32 @@ class LogFileWatcher {
       }
 
       if (currentSize > _lastPosition) {
-        final randomAccessFile = await logFile.open(mode: FileMode.read);
-        await randomAccessFile.setPosition(_lastPosition);
-        final newBytes = await randomAccessFile.read(
-          currentSize - _lastPosition,
-        );
-        await randomAccessFile.close();
+        RandomAccessFile? raf;
+        late final List<int> newBytes;
+        try {
+          raf = await activeFile.open(mode: FileMode.read);
+          await raf.setPosition(_lastPosition);
+          newBytes = await raf.read(currentSize - _lastPosition);
+        } finally {
+          await raf?.close();
+        }
 
-        final newContent = utf8.decode(newBytes, allowMalformed: true);
-        _lastPosition = currentSize;
+        final lastNewline = newBytes.lastIndexOf(0x0A);
+        if (lastNewline == -1) return;
 
+        final completeBytes =
+            lastNewline == newBytes.length - 1
+                ? newBytes
+                : newBytes.sublist(0, lastNewline + 1);
+        _lastPosition += lastNewline + 1;
+        _currentLogFileModified = activeStat.modified;
+
+        final newContent = utf8.decode(completeBytes, allowMalformed: true);
         _processNewContent(newContent);
       }
     } catch (e) {
       developer.log(
         'Error checking for log updates: $e',
-        name: 'LogFileWatcher',
-      );
-      await _findCurrentLogFile();
-    }
-  }
-
-  Future<void> _checkForNewerLogFile() async {
-    try {
-      final logsDir = Directory(_logsDirectory);
-      if (!await logsDir.exists()) {
-        return;
-      }
-
-      File? latestLogFile;
-      DateTime? latestModified;
-
-      await for (final entity in logsDir.list()) {
-        if (entity is File) {
-          final fileName = path.basename(entity.path);
-          if (fileName.startsWith(_logPattern)) {
-            final stat = await entity.stat();
-            if (latestModified == null ||
-                stat.modified.isAfter(latestModified)) {
-              latestModified = stat.modified;
-              latestLogFile = entity;
-            }
-          }
-        }
-      }
-
-      if (latestLogFile != null &&
-          latestModified != null &&
-          _currentLogFileModified != null &&
-          latestModified.isAfter(_currentLogFileModified!)) {
-        developer.log(
-          'Found newer log file: ${latestLogFile.path} (modified: $latestModified vs current: $_currentLogFileModified)',
-          name: 'LogFileWatcher',
-        );
-
-        _currentLogFile = latestLogFile.path;
-        _currentLogFileModified = latestModified;
-
-        final stat = await latestLogFile.stat();
-        _lastPosition = stat.size;
-
-        developer.log(
-          'Switched to newer log file: $_currentLogFile (size: $_lastPosition)',
-          name: 'LogFileWatcher',
-        );
-      }
-    } catch (e) {
-      developer.log(
-        'Error checking for newer log file: $e',
         name: 'LogFileWatcher',
       );
     }
@@ -265,11 +333,12 @@ class LogFileWatcher {
       if (match != null && match.groupCount >= 1) {
         final screenshotPath = match.group(1)?.trim();
         if (screenshotPath != null && screenshotPath.isNotEmpty) {
-          if (!_processedScreenshots.contains(screenshotPath)) {
+          final key = ScreenshotUtils.normalizePathKey(screenshotPath);
+          if (!_processedScreenshots.contains(key)) {
             if (_processedScreenshots.length >= 500) {
               _processedScreenshots.remove(_processedScreenshots.first);
             }
-            _processedScreenshots.add(screenshotPath);
+            _processedScreenshots.add(key);
             developer.log(
               'Screenshot detected from log: $screenshotPath',
               name: 'LogFileWatcher',

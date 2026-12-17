@@ -20,6 +20,7 @@ import '../../data/services/vrchat_service.dart';
 import '../../data/models/verification_models.dart';
 import '../widgets/tos_modal.dart';
 import '../widgets/app_card.dart';
+import '../widgets/app_dialog.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/tinted_button.dart';
@@ -43,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final VRChatService _vrchatService = VRChatService();
 
   ConfigModel? _config;
+  bool _isLoading = true;
   AuthData? _authData;
   AuthData? _authDataSec;
   String _appVersion = '1.0.0';
@@ -188,10 +190,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final authData = await _vrchatService.loadAuthData();
       final authDataSec = await _vrchatService.loadAuthDataSecondary();
 
+      if (!mounted) return;
       setState(() {
         _config = config;
         _authData = authData;
         _authDataSec = authDataSec;
+        _isLoading = false;
       });
     } catch (e) {
       developer.log(
@@ -199,6 +203,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         name: 'SettingsScreen',
         error: e,
       );
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -307,14 +314,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildSettingsForm() {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
     if (_config == null) {
-      return const Center(child: Text('Failed to load settings'));
+      return const Center(
+        child: Text(
+          'Failed to load settings',
+          style: TextStyle(color: AppTheme.secondaryTextColor, fontSize: 14),
+        ),
+      );
     }
 
     final isSmallScreen = _isSmallScreen(context);
     final sectionSpacing = isSmallScreen ? 16.0 : 24.0;
-
-    final int itemCount = Platform.isWindows ? 12 : 10;
+    final sections = <Widget>[
+      _buildDirectoriesSection(isSmallScreen),
+      if (_authData?.isEditor == true) _buildEditorSection(isSmallScreen),
+      _buildNotificationsSection(isSmallScreen),
+      _buildSharingSection(isSmallScreen),
+      if (Platform.isWindows) _buildWindowsSection(isSmallScreen),
+      _buildAboutSection(isSmallScreen),
+    ];
 
     return Theme(
       data: Theme.of(context).copyWith(
@@ -335,56 +357,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             vertical: isSmallScreen ? 16 : 24,
           );
           return RepaintBoundary(
-            child: ListView.builder(
+            child: ListView.separated(
               scrollCacheExtent: const ScrollCacheExtent.pixels(500.0),
               controller: _scrollController,
               padding: edgeInsets,
               addAutomaticKeepAlives: false,
               addRepaintBoundaries: true,
-              itemCount: itemCount,
-              itemBuilder: (context, index) {
-            switch (index) {
-              case 0:
-                return _buildDirectoriesSection(isSmallScreen);
-              case 1:
-                return SizedBox(height: sectionSpacing);
-              case 2:
-                return _buildPhotoProcessingSection(isSmallScreen);
-              case 3:
-                return _authData?.isEditor == true
-                    ? Padding(
-                      padding: EdgeInsets.only(top: sectionSpacing),
-                      child: _buildEditorSection(isSmallScreen),
-                    )
-                    : const SizedBox.shrink();
-              case 4:
-                return SizedBox(height: sectionSpacing);
-              case 5:
-                return _buildNotificationsSection(isSmallScreen);
-              case 6:
-                return SizedBox(height: sectionSpacing);
-              case 7:
-                return _buildSharingSection(isSmallScreen);
-              case 8:
-                return SizedBox(height: sectionSpacing);
-              case 9:
-                return Platform.isWindows
-                    ? _buildWindowsSection(isSmallScreen)
-                    : _buildAboutSection(isSmallScreen);
-              case 10:
-                return Platform.isWindows
-                    ? SizedBox(height: sectionSpacing)
-                    : const SizedBox.shrink();
-              case 11:
-                return Platform.isWindows
-                    ? _buildAboutSection(isSmallScreen)
-                    : const SizedBox.shrink();
-              default:
-                return const SizedBox.shrink();
-            }
-          },
-        ),
-      );
+              itemCount: sections.length,
+              separatorBuilder: (_, __) => SizedBox(height: sectionSpacing),
+              itemBuilder: (context, index) => sections[index],
+            ),
+          );
         },
       ),
     );
@@ -480,11 +463,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         isSmallScreen ? const EdgeInsets.all(16) : const EdgeInsets.all(24);
 
     final hasVRC =
-        (_authData != null && !_authData!.userId.startsWith('U-')) ||
-        (_authDataSec != null && !_authDataSec!.userId.startsWith('U-'));
+        (_authData?.isVRChat ?? false) || (_authDataSec?.isVRChat ?? false);
     final hasResonite =
-        (_authData != null && _authData!.userId.startsWith('U-')) ||
-        (_authDataSec != null && _authDataSec!.userId.startsWith('U-'));
+        (_authData?.isResonite ?? false) || (_authDataSec?.isResonite ?? false);
     final showVRC = hasVRC || (!hasVRC && !hasResonite);
     final showResonite = hasResonite;
 
@@ -544,87 +525,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'Directories',
             ),
             ...widgets,
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPhotoProcessingSection([bool isSmallScreen = false]) {
-    final padding =
-        isSmallScreen ? const EdgeInsets.all(16) : const EdgeInsets.all(24);
-
-    return RepaintBoundary(
-      child: AppCard(
-        padding: padding,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildCardHeader(
-              Icons.auto_fix_high_rounded,
-              AppTheme.iconPhotos,
-              'Processing',
-            ),
-            Container(
-              decoration: const BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: AppTheme.cardBorderColor),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              child: Row(
-                children: [
-                  const Tooltip(
-                    message: 'Wait time before compressing a newly saved photo',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.timer_outlined,
-                          color: AppTheme.iconPhotos,
-                          size: 18,
-                        ),
-                        SizedBox(width: 10),
-                        Text(
-                          'Compression Delay',
-                          style: TextStyle(
-                            color: AppTheme.bodyTextColor,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    child: Slider(
-                      value: _config!.compressionDelay,
-                      min: 0.1,
-                      max: 5.0,
-                      divisions: 49,
-                      onChanged: (value) {
-                        _saveConfig(_config!.copyWith(compressionDelay: value));
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 44,
-                    child: Text(
-                      '${_config!.compressionDelay.toStringAsFixed(1)}s',
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        color: AppTheme.secondaryTextColor,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       ),
@@ -691,6 +591,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               : null,
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 44,
+                    child: Text(
+                      '${(_config!.soundVolume * 100).round()}%',
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(
+                        color: AppTheme.secondaryTextColor,
+                        fontSize: 13,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -723,10 +636,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (value) async {
                 if (value) {
                   final hasVRC =
-                      (_authData != null &&
-                          !_authData!.userId.startsWith('U-')) ||
-                      (_authDataSec != null &&
-                          !_authDataSec!.userId.startsWith('U-'));
+                      (_authData?.isVRChat ?? false) ||
+                      (_authDataSec?.isVRChat ?? false);
                   if (hasVRC && Platform.isWindows) {
                     try {
                       final isLoggingEnabled =
@@ -771,8 +682,133 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged:
                   (v) => _saveConfig(_config!.copyWith(autoCopyGalleryUrl: v)),
             ),
+            if (Platform.isWindows || Platform.isLinux)
+              _buildSegmentedRow(
+                icon: Icons.image_outlined,
+                iconColor: AppTheme.iconPhotos,
+                title: 'Image Format',
+                tooltip: 'AVIF gives better quality under tight size limits',
+                value: _config!.uploadFormat,
+                options: const [
+                  ('webp', 'WebP'),
+                  ('avif', 'AVIF'),
+                ],
+                onChanged:
+                    (v) => _saveConfig(_config!.copyWith(uploadFormat: v)),
+              ),
+            _buildSegmentedRow(
+              icon: Icons.high_quality_rounded,
+              iconColor: AppTheme.brandPurple,
+              title: 'Upload Quality',
+              tooltip: 'Higher quality uses sharper compression',
+              value: _config!.uploadQuality,
+              options: const [
+                ('fast', 'Fast'),
+                ('balanced', 'Balanced'),
+                ('best', 'Best'),
+              ],
+              onChanged:
+                  (v) => _saveConfig(_config!.copyWith(uploadQuality: v)),
+            ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSegmentedRow({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    String? tooltip,
+    required String value,
+    required List<(String, String)> options,
+    required ValueChanged<String> onChanged,
+  }) {
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: iconColor, size: 18),
+        const SizedBox(width: 10),
+        Text(
+          title,
+          style: const TextStyle(
+            color: AppTheme.bodyTextColor,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+
+    final selector = Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceBase,
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+        border: Border.all(color: AppTheme.buttonBorderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (key, text) in options)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () {
+                  if (key != value) onChanged(key);
+                },
+                behavior: HitTestBehavior.opaque,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  curve: Curves.easeOut,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color:
+                        key == value
+                            ? AppTheme.tint(AppTheme.brandPurple, 0.24)
+                            : Colors.transparent,
+                    borderRadius: BorderRadius.circular(
+                      AppTheme.radiusControl - 2,
+                    ),
+                  ),
+                  child: Text(
+                    text,
+                    style: TextStyle(
+                      color:
+                          key == value
+                              ? Colors.white
+                              : AppTheme.secondaryTextColor,
+                      fontSize: 13,
+                      fontWeight:
+                          key == value ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppTheme.cardBorderColor)),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          tooltip != null ? Tooltip(message: tooltip, child: label) : label,
+          selector,
+        ],
       ),
     );
   }
@@ -823,12 +859,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           TextSpan(text: 'Version $_appVersion'),
                           if (_updateAvailable && _latestVersion != null) ...[
-                            const TextSpan(
-                              text: '  •  ',
-                              style: TextStyle(
-                                color: AppTheme.secondaryTextColor,
-                              ),
-                            ),
+                            const TextSpan(text: '  '),
                             TextSpan(
                               text: 'Update $_latestVersion available',
                               style: const TextStyle(
@@ -938,7 +969,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         style: TextStyle(
           color:
               value.isEmpty
-                  ? AppTheme.secondaryTextColor.withValues(alpha: 0.6)
+                  ? AppTheme.secondaryTextColor
                   : AppTheme.bodyTextColor,
           fontSize: 13,
         ),
@@ -1004,28 +1035,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         if (!hasPermission) {
           if (mounted) {
-            final shouldRequest =
-                await showDialog<bool>(
-                  context: context,
-                  builder:
-                      (context) => AlertDialog(
-                        title: const Text('Storage Permission Required'),
-                        content: const Text(
-                          'GalleVR needs storage access to select directories. Please grant the permission.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(context).pop(false),
-                            child: const Text('Cancel'),
-                          ),
-                          TextButton(
-                            onPressed: () => Navigator.of(context).pop(true),
-                            child: const Text('Grant Permission'),
-                          ),
-                        ],
-                      ),
-                ) ??
-                false;
+            final shouldRequest = await showAppConfirmDialog(
+              context: context,
+              title: 'Storage Permission Required',
+              message:
+                  'GalleVR needs storage access to select directories. Please grant the permission.',
+              icon: Icons.folder_rounded,
+              iconColor: AppTheme.brandPurple,
+              confirmLabel: 'Grant Permission',
+            );
 
             if (shouldRequest) {
               if (mounted) {

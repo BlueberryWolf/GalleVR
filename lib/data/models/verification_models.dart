@@ -105,14 +105,30 @@ class AuthData extends Equatable {
     avatarUrl,
   ];
 
+  bool get isResonite => userId.startsWith('U-');
+  bool get isVRChat => !isResonite;
+
+  static AuthData? pickForPlatform({
+    required bool isResonite,
+    AuthData? primary,
+    AuthData? secondary,
+  }) {
+    bool matches(AuthData? a) => a != null && a.isResonite == isResonite;
+    if (matches(primary)) return primary;
+    if (matches(secondary)) return secondary;
+    return null;
+  }
+
   SupporterTier get supporterTier {
     final lowerBadges = badges.map((b) => b.toLowerCase()).toList();
 
-    if (lowerBadges.contains('mega_supporter')) {
+    if (lowerBadges.contains('mega_supporter') ||
+        lowerBadges.contains('mega supporter')) {
       return SupporterTier.megaSupporter;
     }
 
-    if (lowerBadges.contains('super_supporter')) {
+    if (lowerBadges.contains('super_supporter') ||
+        lowerBadges.contains('super supporter')) {
       return SupporterTier.superSupporter;
     }
 

@@ -34,12 +34,10 @@ class _MonitorScreenState extends State<MonitorScreen> {
   bool _rebuildScheduled = false;
 
   bool get _hasVRC =>
-      (_authData != null && !_authData!.userId.startsWith('U-')) ||
-      (_authDataSec != null && !_authDataSec!.userId.startsWith('U-'));
+      (_authData?.isVRChat ?? false) || (_authDataSec?.isVRChat ?? false);
 
   bool get _hasResonite =>
-      (_authData != null && _authData!.userId.startsWith('U-')) ||
-      (_authDataSec != null && _authDataSec!.userId.startsWith('U-'));
+      (_authData?.isResonite ?? false) || (_authDataSec?.isResonite ?? false);
 
   bool get _shouldWatch {
     final cfg = _config;

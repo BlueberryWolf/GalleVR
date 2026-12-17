@@ -2,8 +2,11 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 
 #include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <stdint.h>
@@ -465,6 +468,120 @@ EXPORT int32_t gallevr_launch_detached(const char* exe_path_utf8, const char* ar
   free(exe_w);
   free(args_w);
   return ok ? 1 : 0;
+}
+
+EXPORT int32_t gallevr_resize_png(
+    const char* src_utf8,
+    const char* dst_utf8,
+    int32_t target_w,
+    int32_t target_h) {
+  if (!src_utf8 || !dst_utf8 || target_w <= 0 || target_h <= 0) return 0;
+
+  wchar_t* src_w = utf8_to_wide(src_utf8);
+  wchar_t* dst_w = utf8_to_wide(dst_utf8);
+  if (!src_w || !dst_w) {
+    free(src_w);
+    free(dst_w);
+    return 0;
+  }
+
+  HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  BOOL should_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+
+  IWICImagingFactory* factory = NULL;
+  IWICBitmapDecoder* decoder = NULL;
+  IWICBitmapFrameDecode* frame = NULL;
+  IWICBitmapScaler* scaler = NULL;
+  IWICStream* stream = NULL;
+  IWICBitmapEncoder* encoder = NULL;
+  IWICBitmapFrameEncode* out_frame = NULL;
+  IPropertyBag2* props = NULL;
+  int32_t result = 0;
+
+  HRESULT hr = CoCreateInstance(
+      &CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+      &IID_IWICImagingFactory, (void**)&factory);
+  if (SUCCEEDED(hr)) {
+    hr = IWICImagingFactory_CreateDecoderFromFilename(
+        factory, src_w, NULL, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
+        &decoder);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapScaler_Initialize(
+        scaler, (IWICBitmapSource*)frame, (UINT)target_w, (UINT)target_h,
+        WICBitmapInterpolationModeHighQualityCubic);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICImagingFactory_CreateStream(factory, &stream);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICStream_InitializeFromFilename(stream, dst_w, GENERIC_WRITE);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICImagingFactory_CreateEncoder(
+        factory, &GUID_ContainerFormatPng, NULL, &encoder);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapEncoder_Initialize(
+        encoder, (IStream*)stream, WICBitmapEncoderNoCache);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapEncoder_CreateNewFrame(encoder, &out_frame, &props);
+  }
+  if (SUCCEEDED(hr) && props) {
+    PROPBAG2 opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.pstrName = L"FilterOption";
+    VARIANT val;
+    VariantInit(&val);
+    val.vt = VT_UI1;
+    val.bVal = WICPngFilterNone;
+    IPropertyBag2_Write(props, 1, &opt, &val);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapFrameEncode_Initialize(out_frame, props);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapFrameEncode_SetSize(
+        out_frame, (UINT)target_w, (UINT)target_h);
+  }
+  if (SUCCEEDED(hr)) {
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    hr = IWICBitmapFrameEncode_SetPixelFormat(out_frame, &fmt);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapFrameEncode_WriteSource(
+        out_frame, (IWICBitmapSource*)scaler, NULL);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapFrameEncode_Commit(out_frame);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = IWICBitmapEncoder_Commit(encoder);
+  }
+  if (SUCCEEDED(hr)) {
+    result = 1;
+  }
+
+  if (props) IPropertyBag2_Release(props);
+  if (out_frame) IWICBitmapFrameEncode_Release(out_frame);
+  if (encoder) IWICBitmapEncoder_Release(encoder);
+  if (stream) IWICStream_Release(stream);
+  if (scaler) IWICBitmapScaler_Release(scaler);
+  if (frame) IWICBitmapFrameDecode_Release(frame);
+  if (decoder) IWICBitmapDecoder_Release(decoder);
+  if (factory) IWICImagingFactory_Release(factory);
+  if (should_uninit) CoUninitialize();
+
+  free(src_w);
+  free(dst_w);
+  return result;
 }
 
 #endif  // _WIN32

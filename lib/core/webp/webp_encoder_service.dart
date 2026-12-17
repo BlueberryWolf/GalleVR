@@ -1,76 +1,67 @@
 import 'dart:io';
 import 'dart:developer' as developer;
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 
 import '../image/image_dimensions_reader.dart';
+import 'cwebp_runner.dart';
 
 class WebpEncoderService {
   static const int maxSizeKb = 150;
   static const int maxAttempts = 5;
+  static final Map<String, String> _cachedBinPaths = {};
 
-  Future<String> _getCwebpPath() async {
-    try {
-      final appDir = await getApplicationSupportDirectory();
-      final cwebpDir = Directory(path.join(appDir.path, 'cwebp'));
-      final cwebpFilename = Platform.isLinux ? 'cwebp' : 'cwebp.exe';
-      final cwebpPath = path.join(cwebpDir.path, cwebpFilename);
-
-      if (!await File(cwebpPath).exists()) {
-        if (!await cwebpDir.exists()) {
-          await cwebpDir.create(recursive: true);
-        }
-
-        final assetPath =
-            Platform.isLinux
-                ? 'assets/bin/linux/cwebp'
-                : 'assets/bin/windows/cwebp.exe';
-
-        final byteData = await rootBundle.load(assetPath);
-        final buffer = byteData.buffer;
-        final bytes = buffer.asUint8List(
-          byteData.offsetInBytes,
-          byteData.lengthInBytes,
-        );
-
-        await File(cwebpPath).writeAsBytes(bytes);
-
-        if (Platform.isLinux) {
-          try {
-            await Process.run('chmod', ['+x', cwebpPath]);
-          } catch (chmodError) {
-            developer.log(
-              'Error making cwebp executable: $chmodError',
-              name: 'WebpEncoderService',
-            );
-          }
-        }
-      }
-
-      return cwebpPath;
-    } catch (e) {
-      developer.log(
-        'Error extracting cwebp binary: $e',
-        name: 'WebpEncoderService',
-      );
-      throw Exception('Failed to extract cwebp binary: $e');
+  Future<String> _getBinPath(String baseName) async {
+    final cached = _cachedBinPaths[baseName];
+    if (cached != null && await File(cached).exists()) {
+      return cached;
     }
+
+    final filename = Platform.isLinux ? baseName : '$baseName.exe';
+    final platformDir = Platform.isLinux ? 'linux' : 'windows';
+    final candidates = [
+      path.join(
+        path.dirname(Platform.resolvedExecutable),
+        'data',
+        'flutter_assets',
+        'assets',
+        'bin',
+        platformDir,
+        filename,
+      ),
+      path.join(Directory.current.path, 'assets', 'bin', platformDir, filename),
+    ];
+
+    for (final c in candidates) {
+      if (await File(c).exists()) {
+        _cachedBinPaths[baseName] = c;
+        return c;
+      }
+    }
+
+    throw Exception('$filename binary not found');
   }
 
-  Future<void> encodeFileToWebP(
+  Future<String> encodePhoto(
     String inputPath,
-    String outputPath, {
+    String outputBasePath, {
     required int quality,
+    int? avifQuality,
     int? targetWidth,
     int? targetHeight,
     int? maxSizeBytes,
     int? originalWidth,
     int? originalHeight,
+    String format = 'webp',
+    UploadQuality preset = UploadQuality.balanced,
   }) async {
     if (Platform.isAndroid) {
-      int currentQuality = quality;
+      final webpPath = '$outputBasePath.webp';
+      int currentQuality = switch (preset) {
+        UploadQuality.fast => (quality - 5).clamp(50, 100),
+        UploadQuality.balanced => quality,
+        UploadQuality.best => (quality + 5).clamp(50, 100),
+      };
       int attempts = 0;
       const maxAttempts = 5;
 
@@ -91,7 +82,7 @@ class WebpEncoderService {
       while (attempts < maxAttempts) {
         final result = await FlutterImageCompress.compressAndGetFile(
           inputPath,
-          outputPath,
+          webpPath,
           quality: currentQuality,
           minWidth: finalMinWidth,
           minHeight: finalMinHeight,
@@ -102,80 +93,56 @@ class WebpEncoderService {
           throw Exception('flutter_image_compress returned null');
         }
 
-        final size = await File(outputPath).length();
+        final size = await File(webpPath).length();
         if (maxSizeBytes == null || size <= maxSizeBytes) {
-          developer.log(
-            'Direct Android FlutterImageCompress encode succeeded: $size bytes (limit was ${maxSizeBytes ?? 'none'}) with quality $currentQuality on attempt ${attempts + 1}',
-            name: 'WebpEncoderService',
-          );
-          return;
+          return webpPath;
         }
 
-        developer.log(
-          'Encoded file size $size bytes exceeds limit of $maxSizeBytes bytes on Android. Retrying with lower quality...',
-          name: 'WebpEncoderService',
-        );
-
-        currentQuality -= 10;
-        if (currentQuality < 50) {
-          currentQuality = 50;
-        }
+        currentQuality = (currentQuality - 10).clamp(50, 100);
         attempts++;
 
         if (currentQuality == 50 && attempts >= maxAttempts) {
           break;
         }
       }
-      return;
+      return webpPath;
     }
 
-    final cwebpPath = await _getCwebpPath();
-
-    int currentQuality = quality;
-    int attempts = 0;
-    const maxAttempts = 5;
-
-    while (attempts < maxAttempts) {
-      final args = ['-m', '4', '-q', currentQuality.toString()];
-
-      if (targetWidth != null && targetHeight != null) {
-        args.addAll([
-          '-resize',
-          targetWidth.toString(),
-          targetHeight.toString(),
-        ]);
-      }
-
-      args.addAll(['-o', outputPath, inputPath]);
-
-      final result = await Process.run(cwebpPath, args);
-      if (result.exitCode != 0) {
-        throw Exception('cwebp failed: ${result.stderr}');
-      }
-
-      final size = await File(outputPath).length();
-      if (maxSizeBytes == null || size <= maxSizeBytes) {
+    if (format == 'avif') {
+      final avifPath = '$outputBasePath.avif';
+      try {
+        final avifencPath = await _getBinPath('avifenc');
+        final ok = await runAvifenc(
+          avifencPath: avifencPath,
+          inputPath: inputPath,
+          outputPath: avifPath,
+          quality: avifQuality ?? quality,
+          targetWidth: targetWidth,
+          targetHeight: targetHeight,
+          maxSizeBytes: maxSizeBytes,
+          preset: preset,
+        );
+        if (ok) return avifPath;
+      } catch (e) {
         developer.log(
-          'Direct cwebp encode succeeded: $size bytes (limit was ${maxSizeBytes ?? 'none'}) with quality $currentQuality on attempt ${attempts + 1}',
+          'AVIF encode failed, falling back to WebP: $e',
           name: 'WebpEncoderService',
         );
-        return;
-      }
-
-      developer.log(
-        'Encoded file size $size bytes exceeds limit of $maxSizeBytes bytes. Retrying with lower quality...',
-        name: 'WebpEncoderService',
-      );
-
-      currentQuality -= 10;
-      if (currentQuality < 50) {
-        currentQuality = 50;
-      }
-      attempts++;
-
-      if (currentQuality == 50 && attempts >= maxAttempts) {
-        break;
       }
     }
+
+    final webpPath = '$outputBasePath.webp';
+    final cwebpPath = await _getBinPath('cwebp');
+    await runCwebp(
+      cwebpPath: cwebpPath,
+      inputPath: inputPath,
+      outputPath: webpPath,
+      quality: quality,
+      targetWidth: targetWidth,
+      targetHeight: targetHeight,
+      maxSizeBytes: maxSizeBytes,
+      preset: preset,
+    );
+    return webpPath;
   }
 }

@@ -1,13 +1,17 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:developer' as developer;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/image/image_dimensions_reader.dart';
+import '../../core/utils/upload_client.dart';
+import '../../core/webp/cwebp_runner.dart';
 import '../../core/webp/webp_encoder_service.dart';
 import '../models/config_model.dart';
 import '../models/log_metadata.dart';
 import '../models/photo_metadata.dart';
+import '../models/verification_models.dart';
 import '../repositories/photo_metadata_repository.dart';
 import 'photo_event_service.dart';
 import 'photo_upload_service.dart';
@@ -15,6 +19,8 @@ import 'vrchat_service.dart';
 import 'vrcx_metadata_service.dart';
 
 class PhotoProcessorService {
+  static final _compressLock = Semaphore(2);
+
   final PhotoUploadService _photoUploadService;
   final PhotoMetadataRepository _photoMetadataRepository;
   final WebpEncoderService _webpEncoderService;
@@ -61,14 +67,11 @@ class PhotoProcessorService {
           (config.resonitePhotosDirectory.isNotEmpty &&
               path.isWithin(config.resonitePhotosDirectory, sourcePath));
 
-      final uploadAuth =
-          isResonite
-              ? (authData?.userId.startsWith('U-') == true
-                  ? authData
-                  : secondaryAuth)
-              : (authData?.userId.startsWith('U-') == false
-                  ? authData
-                  : secondaryAuth);
+      final uploadAuth = AuthData.pickForPlatform(
+        isResonite: isResonite,
+        primary: authData,
+        secondary: secondaryAuth,
+      );
 
       final badges =
           uploadAuth?.badges.map((b) => b.toLowerCase()).toList() ?? [];
@@ -77,13 +80,15 @@ class PhotoProcessorService {
         sourcePath,
         badges,
         isResonite: isResonite,
+        format: config.uploadFormat,
+        qualityPreset: config.uploadQuality,
       );
 
       if (webpPath == null) {
         return null;
       }
 
-      final sourceStats = file.statSync();
+      final sourceStats = await file.stat();
       final creationTimeMs = sourceStats.modified.millisecondsSinceEpoch;
 
       final photoMetadata = PhotoMetadata(
@@ -137,54 +142,25 @@ class PhotoProcessorService {
           photoPath: sourcePath,
         );
 
-        _photoUploadService
-            .uploadPhoto(
-              webpPath,
-              config,
-              metadata,
-              metadata: photoMetadata,
-              originalPath: sourcePath,
-              deleteFileOnComplete: true,
-            )
-            .then((uploadSuccess) async {
-              if (uploadSuccess) {
+        unawaited(
+          _photoUploadService
+              .uploadPhoto(
+                webpPath,
+                config,
+                metadata,
+                metadata: photoMetadata,
+                originalPath: sourcePath,
+                deleteFileOnComplete: true,
+                skipInitialSave: true,
+              )
+              .catchError((Object e) {
                 developer.log(
-                  'Background photo upload completed successfully',
+                  'Unhandled error in background photo upload: $e',
                   name: 'PhotoProcessorService',
                 );
-
-                final updatedMetadata = await _photoMetadataRepository
-                    .getPhotoMetadataForFile(sourcePath);
-                if (updatedMetadata != null &&
-                    updatedMetadata.galleryUrl != null) {
-                  developer.log(
-                    'Photo has gallery URL: ${updatedMetadata.galleryUrl}',
-                    name: 'PhotoProcessorService',
-                  );
-                } else {
-                  developer.log(
-                    'No gallery URL found after background upload',
-                    name: 'PhotoProcessorService',
-                  );
-                  PhotoEventService().notifyError(
-                    'warning',
-                    'Upload succeeded but no gallery URL was found',
-                    photoPath: sourcePath,
-                  );
-                }
-              } else {
-                developer.log(
-                  'Background photo upload failed',
-                  name: 'PhotoProcessorService',
-                );
-              }
-            })
-            .catchError((e) {
-              developer.log(
-                'Unhandled error in background photo upload: $e',
-                name: 'PhotoProcessorService',
-              );
-            });
+                return false;
+              }),
+        );
       } else {
         PhotoEventService().notifyError(
           'success',
@@ -226,6 +202,8 @@ class PhotoProcessorService {
     String sourcePath,
     List<String> badges, {
     required bool isResonite,
+    String format = 'webp',
+    String qualityPreset = 'balanced',
   }) async {
     final filename = path.basename(sourcePath);
     try {
@@ -247,12 +225,7 @@ class PhotoProcessorService {
       }
 
       final fileName = path.basenameWithoutExtension(sourcePath);
-      final outputPath = path.join(outputDir.path, '$fileName.webp');
-
-      final tier = _getTierSettings(badges);
-      final int maxDimension = tier['maxDimension']!;
-      final int webpQuality = tier['webpQuality']!;
-      final int maxSizeBytes = tier['maxSizeBytes']!;
+      final outputBasePath = path.join(outputDir.path, fileName);
 
       int width = 0;
       int height = 0;
@@ -282,7 +255,7 @@ class PhotoProcessorService {
         return null;
       }
 
-      if (!isResonite && !_isValidAspectRatio(width, height)) {
+      if (!isResonite && !isValidVRChatAspectRatio(width, height)) {
         final ratio = (width / height).toStringAsFixed(2);
         final error = 'Invalid aspect ratio: $ratio (expected 16:9 or 9:16)';
         developer.log(error, name: 'PhotoProcessorService');
@@ -294,65 +267,36 @@ class PhotoProcessorService {
         return null;
       }
 
-      int? targetWidth;
-      int? targetHeight;
-
-      if (width > maxDimension || height > maxDimension) {
-        if (width > height) {
-          targetWidth = maxDimension;
-          targetHeight = (height * (maxDimension / width)).round();
-        } else {
-          targetHeight = maxDimension;
-          targetWidth = (width * (maxDimension / height)).round();
-        }
-      }
-
-      final int processedWidth = targetWidth ?? width;
-      final int processedHeight = targetHeight ?? height;
-      final int processedPixels = processedWidth * processedHeight;
-      final int maxTierPixels = tier['maxTierPixels']!;
-
-      int scaledMaxSizeBytes =
-          (maxSizeBytes * (processedPixels / maxTierPixels)).round();
-      scaledMaxSizeBytes = scaledMaxSizeBytes.clamp(153600, maxSizeBytes);
-      if (scaledMaxSizeBytes > maxSizeBytes) {
-        scaledMaxSizeBytes = maxSizeBytes;
-      }
-
-      developer.log(
-        'Dynamic size ceiling: $scaledMaxSizeBytes bytes for resolution ${processedWidth}x$processedHeight (max tier limit: $maxSizeBytes bytes)',
-        name: 'PhotoProcessorService',
+      final plan = computeWebpEncodePlan(
+        width: width,
+        height: height,
+        badges: badges,
       );
 
       if (Platform.isWindows || Platform.isLinux || Platform.isAndroid) {
-        developer.log(
-          'Using fast-path direct cwebp/native encoding on $sourcePath',
-          name: 'PhotoProcessorService',
+        final encodedPath = await _compressLock.run(
+          () => _webpEncoderService.encodePhoto(
+            sourcePath,
+            outputBasePath,
+            quality: plan.quality,
+            avifQuality: plan.avifQuality,
+            targetWidth: plan.targetWidth,
+            targetHeight: plan.targetHeight,
+            maxSizeBytes: plan.maxSizeBytes,
+            originalWidth: width,
+            originalHeight: height,
+            format: format,
+            preset: parseUploadQuality(qualityPreset),
+          ),
         );
-        await _webpEncoderService.encodeFileToWebP(
-          sourcePath,
-          outputPath,
-          quality: webpQuality,
-          targetWidth: targetWidth,
-          targetHeight: targetHeight,
-          maxSizeBytes: scaledMaxSizeBytes,
-          originalWidth: width,
-          originalHeight: height,
-        );
-
-        developer.log(
-          'Direct cwebp/native encoding completed successfully: $outputPath',
-          name: 'PhotoProcessorService',
-        );
+        return encodedPath;
       } else {
         developer.log(
-          'Unsupported platform for WebP encoding: ${Platform.operatingSystem}',
+          'Unsupported platform for image encoding: ${Platform.operatingSystem}',
           name: 'PhotoProcessorService',
         );
         return null;
       }
-
-      return outputPath;
     } catch (e) {
       developer.log(
         'Error in compressPhotoToWebP: $e',
@@ -364,50 +308,6 @@ class PhotoProcessorService {
         photoPath: sourcePath,
       );
       return null;
-    }
-  }
-
-  bool _isValidAspectRatio(int width, int height) {
-    const tolerance = 0.01;
-    final ratio = width / height;
-    final ratio16_9 = 16.0 / 9.0;
-    final ratio9_16 = 9.0 / 16.0;
-
-    return (ratio - ratio16_9).abs() < tolerance ||
-        (ratio - ratio9_16).abs() < tolerance;
-  }
-
-  Map<String, dynamic> _getTierSettings(List<String> badges) {
-    if (badges.contains('mega_supporter') ||
-        badges.contains('mega supporter')) {
-      return {
-        'maxDimension': 7680,
-        'webpQuality': 95,
-        'maxSizeBytes': 5242880,
-        'maxTierPixels': 33177600,
-      };
-    } else if (badges.contains('super_supporter') ||
-        badges.contains('super supporter')) {
-      return {
-        'maxDimension': 3840,
-        'webpQuality': 92,
-        'maxSizeBytes': 2621440,
-        'maxTierPixels': 8294400,
-      };
-    } else if (badges.contains('supporter')) {
-      return {
-        'maxDimension': 2560,
-        'webpQuality': 90,
-        'maxSizeBytes': 1048576,
-        'maxTierPixels': 3686400,
-      };
-    } else {
-      return {
-        'maxDimension': 1920,
-        'webpQuality': 85,
-        'maxSizeBytes': 153600,
-        'maxTierPixels': 2073600,
-      };
     }
   }
 }

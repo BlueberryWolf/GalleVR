@@ -11,6 +11,7 @@ class TOSService {
 
   static bool? _cachedNeedsToAcceptTOS;
   static DateTime? _lastTOSCheck;
+  static Future<bool>? _inFlightCheck;
 
   static const String _lastAcceptedVersionKey = 'last_accepted_tos_version';
   static const String _lastAcceptedDateKey = 'last_accepted_tos_date';
@@ -44,18 +45,27 @@ class TOSService {
         return _cachedNeedsToAcceptTOS!;
       }
 
-      final statusResponse = await _getTOSStatus(authData);
-      final needsToAccept = statusResponse['needsToAccept'] ?? false;
-
-      if (needsToAccept == false) {
-        _cachedNeedsToAcceptTOS = false;
-        _lastTOSCheck = now;
-      } else {
-        _cachedNeedsToAcceptTOS = null;
-        _lastTOSCheck = null;
+      if (!forceRefresh && _inFlightCheck != null) {
+        return await _inFlightCheck!;
       }
 
-      return needsToAccept;
+      final future = _getTOSStatus(authData).then((statusResponse) {
+        final needsToAccept = statusResponse['needsToAccept'] ?? false;
+        if (needsToAccept == false) {
+          _cachedNeedsToAcceptTOS = false;
+          _lastTOSCheck = now;
+        } else {
+          _cachedNeedsToAcceptTOS = null;
+          _lastTOSCheck = null;
+        }
+        return needsToAccept as bool;
+      });
+      _inFlightCheck = future;
+      try {
+        return await future;
+      } finally {
+        if (identical(_inFlightCheck, future)) _inFlightCheck = null;
+      }
     } catch (e) {
       developer.log('Error checking TOS status: $e', name: 'TOSService');
       _cachedNeedsToAcceptTOS = null;

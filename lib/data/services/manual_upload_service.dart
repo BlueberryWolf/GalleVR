@@ -1,8 +1,10 @@
 import 'dart:developer' as developer;
+import 'dart:io';
 import 'package:path/path.dart' as path;
 
 import '../models/config_model.dart';
 import '../models/photo_metadata.dart';
+import '../models/verification_models.dart';
 import '../repositories/photo_metadata_repository.dart';
 import 'photo_processor_service.dart';
 import 'photo_upload_service.dart';
@@ -28,63 +30,96 @@ class ManualUploadService {
     Function(String)? onStatusUpdate,
     Function(double)? onProgress,
   }) async {
+    final result = await _upload(
+      photoPath,
+      config,
+      markEdited: false,
+      onStatusUpdate: onStatusUpdate,
+      onProgress: onProgress,
+    );
+    return result.success ? result.metadata?.galleryUrl : null;
+  }
+
+  Future<({bool success, String? errorMessage, PhotoMetadata? metadata})>
+  uploadEditedPhoto(String filePath, ConfigModel config) {
+    return _upload(filePath, config, markEdited: true);
+  }
+
+  Future<({bool success, String? errorMessage, PhotoMetadata? metadata})>
+  _upload(
+    String photoPath,
+    ConfigModel config, {
+    required bool markEdited,
+    Function(String)? onStatusUpdate,
+    Function(double)? onProgress,
+  }) async {
     final filename = path.basename(photoPath);
     developer.log(
-      'Starting manual upload for photo: $filename',
+      'Starting ${markEdited ? 'mass' : 'manual'} upload for photo: $filename',
       name: 'ManualUploadService',
     );
 
     try {
-      onStatusUpdate?.call('Checking authentication...');
-      onProgress?.call(0.1);
+      if (markEdited && !await File(photoPath).exists()) {
+        return (success: false, errorMessage: 'File not found', metadata: null);
+      }
 
       onStatusUpdate?.call('Loading photo metadata...');
       onProgress?.call(0.1);
 
-      PhotoMetadata? photoMetadata = await _photoMetadataRepository
+      var photoMetadata = await _photoMetadataRepository
           .getPhotoMetadataForFile(photoPath);
 
-      if (photoMetadata == null) {
+      if (markEdited) {
+        if (photoMetadata == null || photoMetadata.world == null) {
+          return (
+            success: false,
+            errorMessage: 'No world/player metadata found for this photo',
+            metadata: null,
+          );
+        }
+        photoMetadata = photoMetadata.copyWith(isEdited: true);
+      } else if (photoMetadata == null) {
         throw Exception('No metadata found for this photo.');
       }
 
       final isResonitePhoto =
-          (photoMetadata.application == 'Resonite') ||
+          photoMetadata.application == 'Resonite' ||
           (config.resonitePhotosDirectory.isNotEmpty &&
               path.isWithin(config.resonitePhotosDirectory, photoPath));
 
-      final primaryAuth = await _vrchatService.loadAuthData();
-      final secondaryAuth = await _vrchatService.loadAuthDataSecondary();
-
-      final uploadAuth =
-          isResonitePhoto
-              ? (primaryAuth?.userId.startsWith('U-') == true
-                  ? primaryAuth
-                  : secondaryAuth)
-              : (primaryAuth?.userId.startsWith('U-') == false
-                  ? primaryAuth
-                  : secondaryAuth);
+      final auths = await Future.wait([
+        _vrchatService.loadAuthData(),
+        _vrchatService.loadAuthDataSecondary(),
+      ]);
+      final uploadAuth = AuthData.pickForPlatform(
+        isResonite: isResonitePhoto,
+        primary: auths[0],
+        secondary: auths[1],
+      );
 
       if (uploadAuth == null) {
-        throw Exception(
-          'No authentication data found for ${isResonitePhoto ? "Resonite" : "VRChat"}. Please log in.',
-        );
+        final msg =
+            'No authentication data found for ${isResonitePhoto ? "Resonite" : "VRChat"}. Please log in.';
+        onStatusUpdate?.call('Upload failed: $msg');
+        return (success: false, errorMessage: msg, metadata: null);
       }
-
-      final badges =
-          uploadAuth.badges.map((b) => b.toString().toLowerCase()).toList();
 
       onStatusUpdate?.call('Processing and compressing photo...');
       onProgress?.call(0.4);
 
       final webpPath = await PhotoProcessorService().compressPhotoToWebP(
         photoPath,
-        badges,
+        uploadAuth.badges,
         isResonite: isResonitePhoto,
+        format: config.uploadFormat,
+        qualityPreset: config.uploadQuality,
       );
 
       if (webpPath == null) {
-        throw Exception('Failed to process photo to WebP format');
+        const msg = 'Failed to process photo to WebP format';
+        onStatusUpdate?.call('Upload failed: $msg');
+        return (success: false, errorMessage: msg, metadata: null);
       }
 
       onStatusUpdate?.call('Uploading photo...');
@@ -102,18 +137,30 @@ class ManualUploadService {
       if (success) {
         onStatusUpdate?.call('Upload complete!');
         onProgress?.call(1.0);
-
-        final updatedMetadata = await _photoMetadataRepository
-            .getPhotoMetadataForFile(photoPath);
-        return updatedMetadata?.galleryUrl;
-      } else {
-        throw Exception('Upload failed');
+        final updated = await _photoMetadataRepository.getPhotoMetadataForFile(
+          photoPath,
+        );
+        return (
+          success: true,
+          errorMessage: null,
+          metadata: updated ?? photoMetadata,
+        );
       }
+
+      onStatusUpdate?.call('Upload failed');
+      return (success: false, errorMessage: 'Upload failed', metadata: null);
     } catch (e) {
-      final error = 'Manual upload failed: $e';
-      developer.log(error, name: 'ManualUploadService', error: e);
+      developer.log(
+        'Upload failed: $e',
+        name: 'ManualUploadService',
+        error: e,
+      );
       onStatusUpdate?.call('Upload failed: $e');
-      return null;
+      return (
+        success: false,
+        errorMessage: 'Unexpected error: $e',
+        metadata: null,
+      );
     }
   }
 }

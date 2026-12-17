@@ -378,6 +378,9 @@ class DaemonClient {
   }
 
   Future<void> shutdownDaemon() async {
+    if (!_isConnected) {
+      await _tryConnectExisting();
+    }
     if (!_isConnected) return;
     await sendCommand(
       'shutdown',
