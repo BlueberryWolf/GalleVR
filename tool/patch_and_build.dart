@@ -61,7 +61,7 @@ Future<void> _patchScript(File file) async {
   if (content.contains('AppId=2fc54373-926e-545c-883a-dabcd36b229f')) {
     content = content.replaceFirst(
       'AppId=2fc54373-926e-545c-883a-dabcd36b229f',
-      'AppId=2fc54373-926e-545c-883a-dabcd36b229f\nCloseApplications=force\nCloseApplicationsFilter=*.exe,*.dll\nRestartApplications=no',
+      'AppId=2fc54373-926e-545c-883a-dabcd36b229f\nCloseApplications=no',
     );
   }
 
@@ -97,6 +97,27 @@ begin
     ExtractTemporaryFile('GalleVR-Migrator.exe');
     ShellExec('runas', ExpandConstant('{tmp}\GalleVR-Migrator.exe'), ExpandConstant('"{commonpf}\GalleVR"'), '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
+end;
+
+procedure StopRunningGalleVR();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM gallevr_daemon.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM GalleVR.exe /IM gallevr_daemon.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  StopRunningGalleVR();
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  StopRunningGalleVR();
 end;
 ''';
 
