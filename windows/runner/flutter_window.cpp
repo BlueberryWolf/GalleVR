@@ -526,7 +526,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_ENDSESSION) {
     if (wparam) {
       SavePlacement();
-      if (channel_ != nullptr) {
+      if (window_channel_ != nullptr) {
         NotifyDart("onWindowForceQuit");
       } else {
         ::DestroyWindow(hwnd);
